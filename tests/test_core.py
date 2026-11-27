@@ -12,7 +12,7 @@ import urllib.request
 from pathlib import Path
 
 from src.card_export import export_completion_card
-from src.cloud_sync import CloudSyncManager, check_conflict
+from src.cloud_sync import CloudSyncManager, TransferProgress, check_conflict, parse_rclone_progress_line
 from src.config import detect_paths
 from src.journal import JournalStore
 from src.portmaster import bundle_portmaster_save, detect_portmaster_games, restore_portmaster_bundle, scan_portmaster_saves
@@ -380,6 +380,56 @@ class TestChronicleCore(unittest.TestCase):
 
         self.assertIn("unofficial_deep_port", by_slug)
         self.assertEqual([f.name for f in by_slug["unofficial_deep_port"].save_files], ["slot0.sav"])
+
+    def test_upload_and_download_progress_tracking(self) -> None:
+        import threading
+
+        parsed = parse_rclone_progress_line(
+            "NOTICE:   1.500 MiB / 3.000 MiB, 50%, 512.0 KiB/s, ETA 3s"
+        )
+        self.assertIsNotNone(parsed)
+        ratio, done_b, tot_b, detail = parsed
+        self.assertAlmostEqual(ratio, 0.5, places=2)
+        self.assertGreater(tot_b, done_b)
+        self.assertIn("512.0 KiB/s", detail)
+        self.assertIn("ETA 3s", detail)
+
+        self.paths.rclone_conf.write_text("[chronicle_cloud]\ntype = drive\n", encoding="utf-8")
+        cloud = CloudSyncManager(self.paths)
+        pm_saves = scan_portmaster_saves(self.paths)
+        target = pm_saves[0]
+
+        up_events = []
+        ok_up, _ = cloud.push_save(target, remote="chronicle_cloud:", progress_cb=up_events.append)
+        self.assertTrue(ok_up)
+        self.assertGreaterEqual(len(up_events), 4)
+        self.assertEqual(up_events[0].direction, "upload")
+        self.assertTrue(up_events[-1].done)
+        self.assertEqual(up_events[-1].ratio, 1.0)
+
+        down_events = []
+        ok_dn, _ = cloud.pull_save(target, remote="chronicle_cloud:", progress_cb=down_events.append)
+        self.assertTrue(ok_dn)
+        self.assertGreaterEqual(len(down_events), 4)
+        self.assertEqual(down_events[0].direction, "download")
+        self.assertTrue(down_events[-1].done)
+        self.assertEqual(down_events[-1].ratio, 1.0)
+
+        # Cancellation event stops dev transfer cleanly
+        cancel_ev = threading.Event()
+        cancel_ev.set()
+        cancel_events = []
+        ok_c, msg_c = cloud.push_save(target, remote="chronicle_cloud:", progress_cb=cancel_events.append, cancel_event=cancel_ev)
+        self.assertFalse(ok_c)
+        self.assertIn("cancelled", msg_c.lower())
+        self.assertTrue(cancel_events[-1].cancelled)
+
+        # Batch sync emits multi-item progress
+        batch_events = []
+        cloud.sync_all_pending(pm_saves[:2], remote="chronicle_cloud:", progress_cb=batch_events.append)
+        self.assertTrue(any(e.total_items >= 2 for e in batch_events))
+        self.assertTrue(batch_events[-1].done)
+        self.assertEqual(batch_events[-1].ratio, 1.0)
 
 
 if __name__ == "__main__":

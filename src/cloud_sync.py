@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import configparser
 import json
+import re
 import socket
 import subprocess
+import threading
 import time
 import urllib.parse
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from .config import ChroniclePaths
 from .portmaster import bundle_portmaster_save
@@ -36,6 +38,68 @@ class PendingSyncItem:
     mtime: float
     size_bytes: int
     queued_at: float
+
+
+@dataclass
+class TransferProgress:
+    direction: str  # "upload" | "download"
+    game_name: str
+    system: str = ""
+    stage: str = "Preparing..."
+    ratio: float = 0.0
+    bytes_done: int = 0
+    bytes_total: int = 0
+    detail: str = ""
+    current_index: int = 1
+    total_items: int = 1
+    done: bool = False
+    ok: bool = True
+    cancelled: bool = False
+
+
+_SIZE_UNITS = {
+    "B": 1,
+    "K": 1024,
+    "KB": 1000,
+    "KIB": 1024,
+    "M": 1024 ** 2,
+    "MB": 1000 ** 2,
+    "MIB": 1024 ** 2,
+    "G": 1024 ** 3,
+    "GB": 1000 ** 3,
+    "GIB": 1024 ** 3,
+}
+_RCLONE_PROG_RE = re.compile(
+    r"([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?i?B)\s*/\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?i?B)\s*,\s*(\d{1,3})%(?:,\s*([^,]+))?(?:,\s*ETA\s*([^\s,]+))?",
+    re.IGNORECASE,
+)
+
+
+def _parse_size_bytes(num_str: str, unit_str: str) -> int:
+    try:
+        val = float(num_str)
+    except ValueError:
+        return 0
+    mult = _SIZE_UNITS.get(unit_str.upper(), 1)
+    return max(0, int(val * mult))
+
+
+def parse_rclone_progress_line(line: str) -> Optional[Tuple[float, int, int, str]]:
+    """Parse an rclone --stats-one-line output line into (ratio, done_bytes, total_bytes, detail)."""
+    m = _RCLONE_PROG_RE.search(line)
+    if not m:
+        return None
+    done_num, done_unit, tot_num, tot_unit, pct_str, speed, eta = m.groups()
+    done_b = _parse_size_bytes(done_num, done_unit)
+    tot_b = _parse_size_bytes(tot_num, tot_unit)
+    pct = max(0, min(100, int(pct_str)))
+    ratio = (done_b / tot_b) if tot_b > 0 else (pct / 100.0)
+    parts = [f"{done_num} {done_unit} / {tot_num} {tot_unit}"]
+    if speed:
+        parts.append(speed.strip())
+    if eta and eta != "-":
+        parts.append(f"ETA {eta.strip()}")
+    return max(0.0, min(1.0, ratio)), done_b, tot_b, " • ".join(parts)
 
 
 def check_conflict(
@@ -262,17 +326,103 @@ class CloudSyncManager:
             pass
         return None
 
+    def _run_rclone_with_progress(
+        self,
+        args: List[str],
+        timeout: int = 90,
+        on_progress: Optional[Callable[[float, int, int, str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Tuple[int, str, str]:
+        if not self.paths.rclone_bin:
+            return 127, "", "rclone binary not found (run bin/fetch_rclone.sh)"
+        cmd = [str(self.paths.rclone_bin), "--config", str(self.paths.rclone_conf)] + args
+        if on_progress is not None:
+            cmd.extend(["--stats", "0.2s", "--stats-one-line", "--stats-log-level", "NOTICE"])
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+        except OSError as exc:
+            return 1, "", str(exc)
+
+        lines: List[str] = []
+
+        def _reader() -> None:
+            assert proc.stdout is not None
+            for raw_line in iter(proc.stdout.readline, ""):
+                line = raw_line.strip()
+                if not line:
+                    continue
+                lines.append(line)
+                if on_progress is not None:
+                    parsed = parse_rclone_progress_line(line)
+                    if parsed:
+                        on_progress(*parsed)
+
+        reader_t = threading.Thread(target=_reader, daemon=True)
+        reader_t.start()
+        deadline = time.time() + timeout
+        cancelled = False
+        while proc.poll() is None:
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                proc.terminate()
+                break
+            if time.time() > deadline:
+                proc.terminate()
+                reader_t.join(timeout=1.5)
+                return 124, "", "rclone command timed out"
+            time.sleep(0.05)
+
+        if cancelled:
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            reader_t.join(timeout=1)
+            return 130, "", "Transfer cancelled"
+
+        reader_t.join(timeout=2)
+        joined = "\n".join(lines)
+        return proc.returncode or 0, joined, joined
+
     def push_save(
         self,
         item: SaveItem,
         remote: Optional[str] = None,
         force: bool = False,
         online_override: Optional[bool] = None,
+        progress_cb: Optional[Callable[[TransferProgress], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Tuple[bool, str]:
         """Push a RetroArch save or bundled PortMaster archive to cloud with versioned --backup-dir."""
+        def _emit(ratio: float, stage: str, done_b: int = 0, tot_b: int = 0, detail: str = "", done: bool = False, ok: bool = True, cancelled: bool = False) -> None:
+            if progress_cb is not None:
+                progress_cb(
+                    TransferProgress(
+                        direction="upload",
+                        game_name=item.game_name,
+                        system=item.system,
+                        stage=stage,
+                        ratio=max(0.0, min(1.0, ratio)),
+                        bytes_done=done_b,
+                        bytes_total=tot_b,
+                        detail=detail,
+                        done=done,
+                        ok=ok,
+                        cancelled=cancelled,
+                    )
+                )
+
+        _emit(0.05, "Checking cloud remote...")
         resolved_remote = remote or self.active_remote()
         if not resolved_remote:
             self.queue_save(item)
+            _emit(1.0, "No remote configured", done=True, ok=False)
             return False, "No cloud remote configured (queued offline)"
 
         if online_override is not None:
@@ -281,30 +431,46 @@ class CloudSyncManager:
             online = is_online() or _remote_endpoint_reachable(self.paths.rclone_conf, resolved_remote)
         if not online and not self.paths.dev_mode:
             self.queue_save(item)
+            _emit(1.0, "Offline — queued for sync", done=True, ok=False)
             return False, "Offline — queued for sync"
 
         staging_file = item.path
         category = "RetroArch"
         if item.is_portmaster:
             category = "PortMaster"
+            _emit(0.14, "Bundling PortMaster save archive...")
             staging_dir = self.paths.vault_dir / "_cloud_stage"
             staging_dir.mkdir(parents=True, exist_ok=True)
             staging_file = staging_dir / f"{item.game_id}.tar.gz"
             bundle_portmaster_save(item, staging_file)
 
+        file_size = staging_file.stat().st_size if staging_file.is_file() else item.size_bytes
+
         if self.paths.dev_mode and not self.paths.rclone_bin:
+            if progress_cb is not None:
+                for step in (0.25, 0.50, 0.75, 0.95):
+                    if cancel_event is not None and cancel_event.is_set():
+                        _emit(step, "Upload cancelled", done=True, ok=False, cancelled=True)
+                        return False, "Upload cancelled"
+                    done_b = int(file_size * step)
+                    _emit(step, "Uploading to cloud (dev)...", done_b, file_size, f"{max(1, done_b // 1024)} KB / {max(1, file_size // 1024)} KB")
+                    time.sleep(0.08)
             self.last_sync_ts = time.time()
             self.clear_from_queue(item.game_id)
             self._save_queue()
+            _emit(1.0, "Upload complete", file_size, file_size, done=True, ok=True)
             return True, f"[DEV] Pushed {item.game_name} to {resolved_remote}{self.cloud_root}/{category}/"
 
         if not force:
+            _emit(0.20, "Checking cloud timestamp...")
             rel_remote = f"{category}/{item.system}/{staging_file.name}"
             remote_mtime = self.get_remote_mtime(resolved_remote, rel_remote)
             report = check_conflict(item.mtime, remote_mtime)
             if report.status == "pull_safe":
+                _emit(1.0, "Cloud save is newer", done=True, ok=False)
                 return False, f"Cloud save is newer ({report.message}). Use force push or pull."
 
+        _emit(0.25, f"Uploading to {resolved_remote}...", 0, file_size)
         dest = f"{self._remote_subpath(resolved_remote, category)}/{item.system}"
         args = [
             "copy",
@@ -313,14 +479,28 @@ class CloudSyncManager:
             "--backup-dir",
             self._archive_dir(resolved_remote),
         ]
-        code, _, stderr = self._run_rclone(args, timeout=90)
+
+        def _on_rclone_prog(ratio: float, done_b: int, tot_b: int, detail: str) -> None:
+            _emit(0.25 + ratio * 0.72, f"Uploading to {resolved_remote}...", done_b, tot_b or file_size, detail)
+
+        code, _, stderr = self._run_rclone_with_progress(
+            args,
+            timeout=90,
+            on_progress=_on_rclone_prog if progress_cb is not None else None,
+            cancel_event=cancel_event,
+        )
         if code == 0:
             self.last_sync_ts = time.time()
             self.clear_from_queue(item.game_id)
             self._save_queue()
+            _emit(1.0, "Upload complete", file_size, file_size, done=True, ok=True)
             return True, f"Synced {item.game_name} to {resolved_remote}"
+        if code == 130:
+            _emit(0.0, "Upload cancelled", done=True, ok=False, cancelled=True)
+            return False, "Upload cancelled"
 
         self.queue_save(item)
+        _emit(1.0, "Sync failed — queued offline", done=True, ok=False)
         return False, stderr.strip() or "Sync failed — queued offline"
 
     def push_journal(self, remote: Optional[str] = None) -> Tuple[bool, str]:
@@ -345,11 +525,46 @@ class CloudSyncManager:
             return True, "Synced journal.json"
         return False, stderr.strip() or "Journal sync failed"
 
-    def pull_save(self, item: SaveItem, remote: Optional[str] = None) -> Tuple[bool, str]:
+    def pull_save(
+        self,
+        item: SaveItem,
+        remote: Optional[str] = None,
+        progress_cb: Optional[Callable[[TransferProgress], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Tuple[bool, str]:
+        def _emit(ratio: float, stage: str, done_b: int = 0, tot_b: int = 0, detail: str = "", done: bool = False, ok: bool = True, cancelled: bool = False) -> None:
+            if progress_cb is not None:
+                progress_cb(
+                    TransferProgress(
+                        direction="download",
+                        game_name=item.game_name,
+                        system=item.system,
+                        stage=stage,
+                        ratio=max(0.0, min(1.0, ratio)),
+                        bytes_done=done_b,
+                        bytes_total=tot_b,
+                        detail=detail,
+                        done=done,
+                        ok=ok,
+                        cancelled=cancelled,
+                    )
+                )
+
+        _emit(0.05, "Connecting to cloud remote...")
         resolved_remote = remote or self.active_remote()
         if not resolved_remote:
+            _emit(1.0, "No cloud remote configured", done=True, ok=False)
             return False, "No cloud remote configured"
         if self.paths.dev_mode and not self.paths.rclone_bin:
+            if progress_cb is not None:
+                for step in (0.25, 0.55, 0.80, 0.95):
+                    if cancel_event is not None and cancel_event.is_set():
+                        _emit(step, "Download cancelled", done=True, ok=False, cancelled=True)
+                        return False, "Download cancelled"
+                    done_b = int(item.size_bytes * step)
+                    _emit(step, "Downloading save (dev)...", done_b, item.size_bytes, f"{max(1, done_b // 1024)} KB / {max(1, item.size_bytes // 1024)} KB")
+                    time.sleep(0.08)
+            _emit(1.0, "Download complete", item.size_bytes, item.size_bytes, done=True, ok=True)
             return True, f"[DEV] Pulled {item.game_name} from {resolved_remote}"
 
         category = "PortMaster" if item.is_portmaster else "RetroArch"
@@ -357,30 +572,108 @@ class CloudSyncManager:
         src = f"{self._remote_subpath(resolved_remote, category)}/{item.system}/{filename}"
         dest_dir = (self.paths.vault_dir / "_cloud_pull") if item.is_portmaster else item.path.parent
         dest_dir.mkdir(parents=True, exist_ok=True)
-        code, _, stderr = self._run_rclone(["copy", src, str(dest_dir)], timeout=90)
+        _emit(0.15, f"Downloading from {resolved_remote}...")
+
+        def _on_rclone_prog(ratio: float, done_b: int, tot_b: int, detail: str) -> None:
+            _emit(0.15 + ratio * 0.75, f"Downloading from {resolved_remote}...", done_b, tot_b, detail)
+
+        code, _, stderr = self._run_rclone_with_progress(
+            ["copy", src, str(dest_dir)],
+            timeout=90,
+            on_progress=_on_rclone_prog if progress_cb is not None else None,
+            cancel_event=cancel_event,
+        )
+        if code == 130:
+            _emit(0.0, "Download cancelled", done=True, ok=False, cancelled=True)
+            return False, "Download cancelled"
         if code != 0:
+            _emit(1.0, "Download failed", done=True, ok=False)
             return False, stderr.strip() or "Pull failed"
         if item.is_portmaster:
+            _emit(0.92, "Extracting PortMaster save bundle...")
             from .portmaster import restore_portmaster_bundle
             pulled = dest_dir / filename
             if pulled.is_file():
                 restore_portmaster_bundle(pulled, item.path)
+        _emit(1.0, "Download complete", done=True, ok=True)
         return True, f"Pulled {item.game_name} from {resolved_remote}"
 
-    def sync_all_pending(self, all_saves: List[SaveItem], remote: Optional[str] = None) -> Tuple[int, int, str]:
+    def sync_all_pending(
+        self,
+        all_saves: List[SaveItem],
+        remote: Optional[str] = None,
+        progress_cb: Optional[Callable[[TransferProgress], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Tuple[int, int, str]:
         """Batch-upload all pending saves plus journal.json. Returns (ok_count, fail_count, summary)."""
         save_map = {s.game_id: s for s in all_saves}
         targets = [save_map[gid] for gid in list(self._queue.keys()) if gid in save_map]
         if not targets:
             targets = all_saves[:5]
 
+        total = len(targets) + 1  # +1 for journal.json
         ok = 0
         fail = 0
-        for item in targets:
-            success, _ = self.push_save(item, remote=remote)
+        for idx, item in enumerate(targets):
+            if cancel_event is not None and cancel_event.is_set():
+                if progress_cb is not None:
+                    progress_cb(TransferProgress("upload", item.game_name, item.system, "Batch sync cancelled", idx / max(1, total), current_index=idx + 1, total_items=total, done=True, ok=False, cancelled=True))
+                return ok, fail, f"Cancelled after {ok} save(s)"
+
+            def _item_cb(tp: TransferProgress, i=idx, cur_item=item) -> None:
+                if progress_cb is not None and not tp.done:
+                    overall = (i + tp.ratio) / max(1, total)
+                    progress_cb(
+                        TransferProgress(
+                            direction="upload",
+                            game_name=cur_item.game_name,
+                            system=cur_item.system,
+                            stage=tp.stage,
+                            ratio=overall,
+                            bytes_done=tp.bytes_done,
+                            bytes_total=tp.bytes_total,
+                            detail=tp.detail,
+                            current_index=i + 1,
+                            total_items=total,
+                        )
+                    )
+
+            success, _ = self.push_save(
+                item,
+                remote=remote,
+                progress_cb=_item_cb if progress_cb is not None else None,
+                cancel_event=cancel_event,
+            )
             if success:
                 ok += 1
             else:
                 fail += 1
+
+        if progress_cb is not None:
+            progress_cb(
+                TransferProgress(
+                    direction="upload",
+                    game_name="journal.json",
+                    system="JOURNAL",
+                    stage="Syncing journal.json...",
+                    ratio=(len(targets)) / max(1, total),
+                    current_index=total,
+                    total_items=total,
+                )
+            )
         self.push_journal(remote=remote)
+        if progress_cb is not None:
+            progress_cb(
+                TransferProgress(
+                    direction="upload",
+                    game_name="All Saves",
+                    system="CLOUD",
+                    stage="Sync complete",
+                    ratio=1.0,
+                    current_index=total,
+                    total_items=total,
+                    done=True,
+                    ok=(fail == 0),
+                )
+            )
         return ok, fail, f"Synced {ok} save(s)" + (f", {fail} pending" if fail else "")

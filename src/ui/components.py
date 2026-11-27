@@ -252,3 +252,79 @@ def draw_qr_setup_screen(
 
     hint = fonts.small.render("[B] Close Wizard & Return to Cloud Sync", True, PALETTE.text_secondary)
     surface.blit(hint, (box.x + 18, box.bottom - 28))
+
+
+def draw_transfer_progress_modal(
+    pygame,
+    surface,
+    metrics: UIMetrics,
+    fonts: FontBook,
+    progress,
+) -> None:
+    """Render an animated upload/download progress modal over the current screen."""
+    overlay = pygame.Surface((metrics.w, metrics.h), pygame.SRCALPHA)
+    overlay.fill((6, 10, 16, 210))
+    surface.blit(overlay, (0, 0))
+
+    mw = min(metrics.w - 48, int(450 * metrics.scale))
+    mh = max(172, int(186 * metrics.scale))
+    mx = (metrics.w - mw) // 2
+    my = (metrics.h - mh) // 2
+
+    is_download = getattr(progress, "direction", "upload") == "download"
+    bar_color = PALETTE.accent if is_download else PALETTE.green
+    header_txt = "DOWNLOADING FROM CLOUD" if is_download else "UPLOADING TO CLOUD"
+    total_items = max(1, int(getattr(progress, "total_items", 1) or 1))
+    cur_idx = max(1, int(getattr(progress, "current_index", 1) or 1))
+    if total_items > 1:
+        header_txt = f"{header_txt} ({cur_idx}/{total_items})"
+
+    pygame.draw.rect(surface, PALETTE.card_bg, (mx, my, mw, mh), border_radius=12)
+    pygame.draw.rect(surface, bar_color, (mx, my, mw, mh), width=2, border_radius=12)
+
+    h_surf = fonts.heading.render(truncate_text(fonts.heading, header_txt, mw - 32), True, bar_color)
+    surface.blit(h_surf, (mx + 16, my + 14))
+
+    # System badge + game name
+    sys_name = str(getattr(progress, "system", "") or "").strip()
+    gx = mx + 16
+    gy = my + 46
+    if sys_name:
+        is_pm = sys_name == "PORTMASTER"
+        bcol = PALETTE.orange if is_pm else PALETTE.accent
+        bfg = PALETTE.white if is_pm else PALETTE.text_dark
+        bw = draw_badge(pygame, surface, fonts, sys_name, gx, gy, bcol, bfg)
+        gx += bw + 8
+
+    g_name = str(getattr(progress, "game_name", "") or "Save Data")
+    g_surf = fonts.body_bold.render(truncate_text(fonts.body_bold, g_name, mx + mw - 16 - gx), True, PALETTE.white)
+    surface.blit(g_surf, (gx, gy))
+
+    # Stage & bytes/speed detail
+    stage_txt = str(getattr(progress, "stage", "Working...") or "Working...")
+    st_surf = fonts.small.render(truncate_text(fonts.small, stage_txt, mw - 32), True, PALETTE.text_primary)
+    surface.blit(st_surf, (mx + 16, my + 80))
+
+    ratio = max(0.0, min(1.0, float(getattr(progress, "ratio", 0.0) or 0.0)))
+    pct = int(round(ratio * 100))
+    pct_surf = fonts.body_bold.render(f"{pct}%", True, bar_color)
+    bar_x = mx + 16
+    bar_y = my + 106
+    bar_w = mw - 32 - pct_surf.get_width() - 12
+    bar_h = max(14, int(16 * metrics.scale))
+    draw_progress_bar(pygame, surface, bar_x, bar_y, max(60, bar_w), bar_h, ratio, bar_color)
+    surface.blit(pct_surf, (mx + mw - 16 - pct_surf.get_width(), bar_y - 1))
+
+    detail = str(getattr(progress, "detail", "") or "")
+    if not detail:
+        done_b = int(getattr(progress, "bytes_done", 0) or 0)
+        tot_b = int(getattr(progress, "bytes_total", 0) or 0)
+        if tot_b > 0:
+            detail = f"{max(1, done_b // 1024)} KB / {max(1, tot_b // 1024)} KB"
+    if detail:
+        d_surf = fonts.mono.render(truncate_text(fonts.mono, detail, mw - 32), True, PALETTE.text_secondary)
+        surface.blit(d_surf, (mx + 16, bar_y + bar_h + 10))
+
+    hint_txt = "Cancelling..." if getattr(progress, "cancelled", False) else "[B] Cancel Transfer"
+    hint_surf = fonts.small.render(hint_txt, True, PALETTE.text_secondary)
+    surface.blit(hint_surf, (mx + 16, my + mh - 26))

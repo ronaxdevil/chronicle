@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
@@ -16,7 +17,7 @@ if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
 from src.card_export import export_completion_card
-from src.cloud_sync import CloudSyncManager, check_conflict
+from src.cloud_sync import CloudSyncManager, TransferProgress, check_conflict
 from src.config import ChroniclePaths, detect_paths, load_settings, save_settings
 from src.journal import VALID_STATUSES, JournalStore
 from src.portmaster import scan_portmaster_saves
@@ -38,6 +39,7 @@ from src.ui.components import (
     draw_qr_setup_screen,
     draw_sidebar,
     draw_status_and_footer,
+    draw_transfer_progress_modal,
     truncate_text,
 )
 from src.ui.osk import OnScreenKeyboard
@@ -90,6 +92,14 @@ class ChronicleApp:
 
         self.toast_message = ""
         self.toast_until = 0.0
+
+        # Active background cloud transfer state
+        self._transfer_lock = threading.Lock()
+        self.transfer_progress: Optional[TransferProgress] = None
+        self._transfer_cancel: Optional[threading.Event] = None
+        self._transfer_thread: Optional[threading.Thread] = None
+        self._transfer_finish_cb: Optional[Callable[[], None]] = None
+        self._transfer_finished: bool = False
 
         if self.settings.get("auto_scan_on_start", True):
             self.refresh_data()
@@ -189,19 +199,7 @@ class ChronicleApp:
 
             def _do_push():
                 remote = self.cloud.active_remote(str(self.settings.get("remote_name", "")))
-                ok, msg = self.cloud.push_save(save_item, remote=remote)
-                if not ok and "Cloud save is newer" in msg:
-                    self._open_modal(
-                        "Cloud Conflict Detected",
-                        msg,
-                        [
-                            ("Overwrite Cloud (Force Push)", lambda: self._force_push(save_item, remote)),
-                            ("Pull Cloud Save Instead", lambda: self._pull_save(save_item, remote)),
-                            ("Cancel", lambda: None),
-                        ],
-                    )
-                else:
-                    self.set_toast(msg)
+                self._start_push_transfer(save_item, remote, force=False)
 
             def _do_pull():
                 remote = self.cloud.active_remote(str(self.settings.get("remote_name", "")))
@@ -242,19 +240,147 @@ class ChronicleApp:
 
         self._open_modal(entry.game_name, f"{entry.system} | Playtime: {format_duration(entry.total_seconds)}", options)
 
+    def _start_transfer(
+        self,
+        initial: TransferProgress,
+        worker: Callable[[Callable[[TransferProgress], None], threading.Event], Callable[[], None]],
+    ) -> None:
+        with self._transfer_lock:
+            if self._transfer_thread and self._transfer_thread.is_alive():
+                return
+            cancel_ev = threading.Event()
+            self.transfer_progress = initial
+            self._transfer_cancel = cancel_ev
+            self._transfer_finish_cb = None
+            self._transfer_finished = False
+
+        def _on_prog(tp: TransferProgress) -> None:
+            with self._transfer_lock:
+                self.transfer_progress = tp
+
+        def _run() -> None:
+            finish_cb: Optional[Callable[[], None]] = None
+            try:
+                finish_cb = worker(_on_prog, cancel_ev)
+            finally:
+                with self._transfer_lock:
+                    self._transfer_finish_cb = finish_cb
+                    self._transfer_finished = True
+
+        t = threading.Thread(target=_run, daemon=True)
+        with self._transfer_lock:
+            self._transfer_thread = t
+        t.start()
+
+    def _poll_transfer_completion(self) -> None:
+        finish_cb: Optional[Callable[[], None]] = None
+        with self._transfer_lock:
+            if self._transfer_finished:
+                finish_cb = self._transfer_finish_cb
+                self._transfer_thread = None
+                self._transfer_cancel = None
+                self._transfer_finish_cb = None
+                self._transfer_finished = False
+                self.transfer_progress = None
+        if finish_cb is not None:
+            finish_cb()
+
+    def _start_push_transfer(self, save_item: SaveItem, remote: Optional[str], force: bool = False) -> None:
+        init_prog = TransferProgress(
+            direction="upload",
+            game_name=save_item.game_name,
+            system=save_item.system,
+            stage="Preparing upload...",
+            ratio=0.05,
+            bytes_total=save_item.size_bytes,
+        )
+
+        def _worker(prog_cb, cancel_ev):
+            ok, msg = self.cloud.push_save(
+                save_item,
+                remote=remote,
+                force=force,
+                progress_cb=prog_cb,
+                cancel_event=cancel_ev,
+            )
+
+            def _done() -> None:
+                if not ok and "Cloud save is newer" in msg:
+                    self._open_modal(
+                        "Cloud Conflict Detected",
+                        msg,
+                        [
+                            ("Overwrite Cloud (Force Push)", lambda: self._force_push(save_item, remote)),
+                            ("Pull Cloud Save Instead", lambda: self._pull_save(save_item, remote)),
+                            ("Cancel", lambda: None),
+                        ],
+                    )
+                else:
+                    self.set_toast(msg)
+
+            return _done
+
+        self._start_transfer(init_prog, _worker)
+
+    def _start_sync_all_transfer(self, remote: Optional[str]) -> None:
+        init_prog = TransferProgress(
+            direction="upload",
+            game_name="Pending Saves",
+            system="CLOUD",
+            stage="Preparing batch cloud sync...",
+            ratio=0.02,
+            total_items=max(1, len(self.cloud.pending_items()) or min(5, len(self.all_saves))),
+        )
+
+        def _worker(prog_cb, cancel_ev):
+            _, _, msg = self.cloud.sync_all_pending(
+                self.all_saves,
+                remote=remote,
+                progress_cb=prog_cb,
+                cancel_event=cancel_ev,
+            )
+
+            def _done() -> None:
+                self.refresh_data()
+                self.set_toast(msg)
+
+            return _done
+
+        self._start_transfer(init_prog, _worker)
+
     def _execute_restore(self, version) -> None:
         self.vault.restore_version(version)
         self.refresh_data()
         self.set_toast(f"Restored {version.game_name} from {version.created_label}")
 
     def _force_push(self, save_item: SaveItem, remote: Optional[str]) -> None:
-        _, msg = self.cloud.push_save(save_item, remote=remote, force=True)
-        self.set_toast(msg)
+        self._start_push_transfer(save_item, remote=remote, force=True)
 
     def _pull_save(self, save_item: SaveItem, remote: Optional[str]) -> None:
-        _, msg = self.cloud.pull_save(save_item, remote=remote)
-        self.refresh_data()
-        self.set_toast(msg)
+        init_prog = TransferProgress(
+            direction="download",
+            game_name=save_item.game_name,
+            system=save_item.system,
+            stage="Preparing download...",
+            ratio=0.05,
+            bytes_total=save_item.size_bytes,
+        )
+
+        def _worker(prog_cb, cancel_ev):
+            _, msg = self.cloud.pull_save(
+                save_item,
+                remote=remote,
+                progress_cb=prog_cb,
+                cancel_event=cancel_ev,
+            )
+
+            def _done() -> None:
+                self.refresh_data()
+                self.set_toast(msg)
+
+            return _done
+
+        self._start_transfer(init_prog, _worker)
 
     def _open_settings_modal(self) -> None:
         remotes = self.cloud.detect_remotes()
@@ -291,6 +417,18 @@ class ChronicleApp:
 
     def handle_action(self, action: str) -> None:
         """Unified logical input handler for both SDL2 Gamepad and Keyboard (--dev)."""
+        with self._transfer_lock:
+            transfer_active = self.transfer_progress is not None
+            cancel_ev = self._transfer_cancel
+        if transfer_active:
+            if action in ("B", "BACK") and cancel_ev is not None:
+                cancel_ev.set()
+                with self._transfer_lock:
+                    if self.transfer_progress is not None:
+                        self.transfer_progress.cancelled = True
+                        self.transfer_progress.stage = "Cancelling..."
+            return
+
         if self.qr_server is not None:
             if action in ("B", "BACK"):
                 self._stop_qr_wizard()
@@ -360,8 +498,7 @@ class ChronicleApp:
             return
         if action == "X":
             remote = self.cloud.active_remote(str(self.settings.get("remote_name", "")))
-            _, _, msg = self.cloud.sync_all_pending(self.all_saves, remote=remote)
-            self.set_toast(msg)
+            self._start_sync_all_transfer(remote)
             return
         if action == "B":
             self.running = False
@@ -472,6 +609,10 @@ class ChronicleApp:
                 self.qr_server.last_event,
                 self.qr_server.connected_remote,
             )
+        with self._transfer_lock:
+            tp = self.transfer_progress
+        if tp is not None:
+            draw_transfer_progress_modal(pygame, surface, metrics, fonts, tp)
 
     def _draw_timeline(self, pygame, surface, metrics, fonts, x, y, w, h) -> None:
         hdr = fonts.heading.render(f"ACTIVITY TIMELINE ({len(self.timeline)} GAMES)", True, PALETTE.text_secondary)
@@ -756,6 +897,7 @@ class ChronicleApp:
                                 elif axis == 1 and dir_val == 1:
                                     self.handle_action("DOWN")
 
+                self._poll_transfer_completion()
                 self.render(gfx, screen, metrics, fonts)
                 gfx.display.flip()
                 clock.tick(30)
