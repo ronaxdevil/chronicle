@@ -1,0 +1,55 @@
+name: Build & Release Chronicle.muxapp
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install test & asset dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run unit tests
+        run: |
+          python -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Fetch ARM64 rclone binary and runtime dependencies (PySDL2 + fonts)
+        run: |
+          chmod +x bin/fetch_rclone.sh bin/fetch_deps.sh
+          ./bin/fetch_rclone.sh
+          ./bin/fetch_deps.sh
+
+      - name: Build Chronicle.muxapp
+        run: |
+          chmod +x build_muxapp.sh mux_launch.sh
+          ./build_muxapp.sh
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Chronicle-muxapp
+          path: dist/Chronicle.muxapp
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Chronicle.muxapp
+          generate_release_notes: true

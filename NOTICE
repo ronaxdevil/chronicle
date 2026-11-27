@@ -1,0 +1,23 @@
+Chronicle — Personal Gaming Journal, Save Historian & Cloud Backup for muOS
+Copyright (c) 2026 Ronax
+
+Chronicle is licensed under the MIT License (see the LICENSE file for full terms).
+
+This package distributes unmodified third-party software and font assets under
+their respective open-source licenses. Full license texts are included in the
+licenses/ directory and summarized in THIRD-PARTY-NOTICES.md:
+
+- rclone (https://rclone.org / https://github.com/rclone/rclone)
+  Copyright (C) 2012 by Nick Craig-Wood — MIT License (licenses/rclone-MIT.txt)
+
+- PySDL2 (https://github.com/py-sdl/py-sdl2)
+  Public Domain / CC0 1.0 or zlib License, Copyright (C) 2012-2020 Marcus von Appen
+  (licenses/PySDL2-CC0-or-zlib.txt)
+
+- DejaVu Fonts (https://dejavu-fonts.github.io/)
+  Bitstream Vera Fonts License / Arev Fonts License / Public Domain
+  (licenses/DejaVu-Fonts.txt)
+
+PortMaster save-path metadata includes entries audited from PortsMaster/PortMaster-New.
+Chronicle is an independent application and is not affiliated with MustardOS (muOS)
+or PortMaster.

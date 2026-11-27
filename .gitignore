@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+
+# Build output
+dist/
+build/
+*.muxapp
+
+# Bundled runtime artifacts (fetched at build/release time)
+bin/rclone
+deps/
+assets/fonts/*.ttf
+assets/fonts/*.txt
+
+# Runtime & user secrets
+config/rclone.conf
+config/settings.json
+config/journal.json
+config/sync_queue.json
+dev_sandbox/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db

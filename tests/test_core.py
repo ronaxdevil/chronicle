@@ -1,0 +1,386 @@
+"""Unit & integration tests for Chronicle core modules (scanner, portmaster, vault, journal, cloud, web_setup, card_export)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import tempfile
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+
+from src.card_export import export_completion_card
+from src.cloud_sync import CloudSyncManager, check_conflict
+from src.config import detect_paths
+from src.journal import JournalStore
+from src.portmaster import bundle_portmaster_save, detect_portmaster_games, restore_portmaster_bundle, scan_portmaster_saves
+from src.scanner import build_unified_timeline, compute_statistics, scan_activity_logs, scan_retroarch_saves
+from src.ui.osk import OnScreenKeyboard
+from src.vault import LocalVault
+from src.web_setup import (
+    WebSetupServer,
+    extract_rclone_token_json,
+    generate_qr_matrix,
+    import_rclone_conf_text,
+    write_rclone_oauth_config,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+class TestChronicleCore(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="chronicle_test_"))
+        # Copy portmaster_paths.json into temp app config
+        (self.tmp / "config").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / "config" / "portmaster_paths.json", self.tmp / "config" / "portmaster_paths.json")
+        self.paths = detect_paths(self.tmp, dev_mode=True)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_dev_scanner_and_portmaster_unified_timeline(self) -> None:
+        ra_saves = scan_retroarch_saves(self.paths)
+        pm_saves = scan_portmaster_saves(self.paths)
+        self.assertGreaterEqual(len(ra_saves), 5)
+        self.assertGreaterEqual(len(pm_saves), 4)
+        self.assertTrue(any(s.game_name == "Stardew Valley" and s.system == "PORTMASTER" for s in pm_saves))
+        self.assertTrue(any("Emerald" in s.game_name and s.system == "GBA" for s in ra_saves))
+
+        activity = scan_activity_logs(self.paths)
+        timeline = build_unified_timeline(activity, ra_saves + pm_saves)
+        self.assertGreaterEqual(len(timeline), 6)
+        self.assertTrue(any(e.is_portmaster for e in timeline))
+
+        journal = JournalStore(self.paths.journal_file, seed_dev_defaults=True)
+        stats = compute_statistics(timeline, ra_saves + pm_saves, (2, 1), journal.status_counts())
+        self.assertGreater(stats["total_seconds"], 0)
+        self.assertEqual(stats["total_backups"], 3)
+        sys_names = [s["system"] for s in stats["top_systems"]]
+        self.assertIn("PORTMASTER", sys_names)
+        self.assertIn("GBA", sys_names)
+
+    def test_portmaster_bundle_and_restore(self) -> None:
+        pm_saves = scan_portmaster_saves(self.paths)
+        stardew = next(s for s in pm_saves if s.game_name == "Stardew Valley")
+        archive = self.tmp / "stardew_snap.tar.gz"
+        bundle_portmaster_save(stardew, archive)
+        self.assertTrue(archive.is_file())
+        self.assertGreater(archive.stat().st_size, 0)
+
+        restore_dir = self.tmp / "restored_stardew"
+        restored = restore_portmaster_bundle(archive, restore_dir)
+        self.assertGreaterEqual(len(restored), 2)
+        self.assertTrue((restore_dir / "savedata/Saves/Farmer_12345/Farmer_12345").is_file())
+
+    def test_local_vault_version_retention_and_restore(self) -> None:
+        vault = LocalVault(self.paths, max_versions=3)
+        ra_saves = scan_retroarch_saves(self.paths)
+        target = next(s for s in ra_saves if "Chrono Trigger" in s.game_name and s.save_type == "retroarch_save")
+
+        # Create 4 versions with distinct timestamps; only 3 should be retained
+        for idx in range(4):
+            target.path.write_bytes(f"CHRONO_SAVE_V{idx}".encode("utf-8"))
+            vault.backup_save(target)
+            time.sleep(0.02)
+
+        versions = vault.list_versions(target.game_id, is_portmaster=False)
+        self.assertEqual(len(versions), 3)
+
+        # Overwrite active save and restore latest vault snapshot
+        target.path.write_bytes(b"CORRUPTED")
+        vault.restore_version(versions[0])
+        self.assertEqual(target.path.read_bytes(), b"CHRONO_SAVE_V3")
+
+        # Also verify PortMaster vault backup
+        pm_saves = scan_portmaster_saves(self.paths)
+        celeste = next(s for s in pm_saves if s.game_name == "Celeste")
+        vault.backup_save(celeste)
+        ra_count, pm_count = vault.count_backups()
+        self.assertEqual(ra_count, 3)
+        self.assertEqual(pm_count, 1)
+
+    def test_journal_crud_and_card_export(self) -> None:
+        journal = JournalStore(self.paths.journal_file)
+        entry = journal.upsert(
+            game_id="portmaster__celeste",
+            game_name="Celeste",
+            system="PORTMASTER",
+            status="Completed",
+            rating=5,
+            note="Amazing platformer on handheld!",
+        )
+        self.assertEqual(entry.status, "Completed")
+        self.assertEqual(entry.rating, 5)
+        self.assertTrue(entry.completion_date)
+
+        # Reload from disk
+        reloaded = JournalStore(self.paths.journal_file)
+        self.assertIsNotNone(reloaded.get("portmaster__celeste"))
+        cycled = reloaded.cycle_status("portmaster__celeste", "Celeste", "PORTMASTER")
+        self.assertEqual(cycled.status, "Backlog")
+
+        # Export PNG card
+        card_path = export_completion_card(entry, 33300, self.paths.screenshot_dir)
+        self.assertTrue(card_path.is_file())
+        self.assertGreater(card_path.stat().st_size, 1000)
+
+    def test_conflict_protection_and_offline_queue(self) -> None:
+        now = time.time()
+        self.assertEqual(check_conflict(now, None).status, "push_safe")
+        self.assertEqual(check_conflict(now, now + 2).status, "in_sync")
+        self.assertEqual(check_conflict(now, now - 600).status, "push_safe")
+        self.assertEqual(check_conflict(now - 600, now).status, "pull_safe")
+        self.assertEqual(check_conflict(now - 10, now - 20, last_synced_mtime=now - 500).status, "conflict")
+
+        cloud = CloudSyncManager(self.paths)
+        ra_saves = scan_retroarch_saves(self.paths)
+        ok, msg = cloud.push_save(ra_saves[0], online_override=False)
+        self.assertFalse(ok)
+        self.assertIn("queued", msg.lower())
+        self.assertEqual(len(cloud.pending_items()), 1)
+
+    def test_qr_matrix_and_web_setup_wizard(self) -> None:
+        matrix = generate_qr_matrix("http://192.168.1.42:8080")
+        size = len(matrix)
+        self.assertIn(size, (21, 25, 29, 33, 37, 41))
+        self.assertEqual(len(matrix[0]), size)
+        # Verify top-left finder pattern outer dark border
+        for i in range(7):
+            self.assertTrue(matrix[0][i])
+            self.assertTrue(matrix[i][0])
+
+        # Verify token extractor
+        sample_out = 'Paste the following into your remote machine --->\n{"access_token":"abc","token_type":"Bearer"}\n<---End paste'
+        tok = extract_rclone_token_json(sample_out)
+        self.assertIsNotNone(tok)
+        self.assertIn("access_token", tok)
+
+        # Start real HTTP wizard on ephemeral port (0)
+        cloud = CloudSyncManager(self.paths)
+        server = WebSetupServer(self.paths, cloud, port=0)
+        url = server.start()
+        try:
+            # 1. GET wizard HTML
+            with urllib.request.urlopen(url + "/", timeout=5) as resp:
+                html = resp.read().decode("utf-8")
+            self.assertEqual(resp.status, 200)
+            self.assertIn("CHRONICLE CLOUD", html)
+            self.assertIn("Paste Redirect Link", html)
+
+            # 2. POST OAuth start (dev mode)
+            req = urllib.request.Request(
+                url + "/api/oauth/start",
+                data=json.dumps({"provider": "drive"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(data["ok"])
+            self.assertTrue(data["auth_url"].startswith("https://"))
+
+            # 3. POST OAuth complete (dev mode)
+            req2 = urllib.request.Request(
+                url + "/api/oauth/complete",
+                data=json.dumps({
+                    "provider": "drive",
+                    "redirect_url": "http://127.0.0.1:53682/?state=dev&code=12345",
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req2, timeout=5) as resp:
+                data2 = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(data2["ok"])
+            self.assertIn("chronicle_cloud:", cloud.detect_remotes())
+
+            # 4. POST Direct non-OAuth (WebDAV)
+            req3 = urllib.request.Request(
+                url + "/api/direct",
+                data=json.dumps({
+                    "provider": "webdav",
+                    "fields": {"url": "https://cloud.example.com/dav", "user": "player", "pass": "secret"},
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req3, timeout=5) as resp:
+                data3 = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(data3["ok"])
+
+            # 5. Import rclone.conf
+            ok, remotes, _ = import_rclone_conf_text(self.paths.rclone_conf, "[my_gdrive]\ntype = drive\n")
+            self.assertTrue(ok)
+            self.assertEqual(remotes, ["my_gdrive:"])
+        finally:
+            server.stop()
+
+    def test_osk_navigation_and_input(self) -> None:
+        osk = OnScreenKeyboard(initial_text="GG")
+        osk.space()
+        osk.handle_unicode("!")
+        self.assertEqual(osk.text, "GG !")
+        osk.backspace()
+        self.assertEqual(osk.text, "GG ")
+        osk.move(0, 1)
+        osk.press_confirm()
+        self.assertEqual(len(osk.text), 4)
+
+    def test_muos_track_mutrack_records_and_portmaster_sh_hints(self) -> None:
+        track_dir = self.paths.sd1_root / "MUOS" / "info" / "track"
+        track_dir.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        # Real mutrack.c single-object JSON record + daily.json + app runtime record
+        (track_dir / "1A2B3C4D.json").write_text(
+            json.dumps({
+                "version": 1,
+                "path": "/mnt/sdcard/ROMS/GBA/Metroid - Zero Mission (USA).gba",
+                "name": "",
+                "launches": 4,
+                "total_time": 5400,
+                "last_played": int(now - 60),
+                "last_session": 1200,
+                "last_core": "mgba_libretro.so",
+                "last_runtime": "retroarch",
+            }),
+            encoding="utf-8",
+        )
+        (track_dir / "daily.json").write_text(
+            json.dumps({"version": 1, "days": {"2026-11-27": {"time": 5400, "launches": 4}}}),
+            encoding="utf-8",
+        )
+        (track_dir / "DEADBEEF.json").write_text(
+            json.dumps({
+                "version": 1,
+                "path": "application/Chronicle",
+                "name": "Chronicle",
+                "launches": 2,
+                "total_time": 120,
+                "last_played": int(now - 30),
+                "last_runtime": "app",
+            }),
+            encoding="utf-8",
+        )
+
+        entries = scan_activity_logs(self.paths)
+        names = [e.game_name for e in entries]
+        self.assertIn("Metroid - Zero Mission", names)
+        self.assertNotIn("Chronicle", names)
+        self.assertNotIn("daily", names)
+
+        # PortMaster .sh launch script mapping to custom folder slug
+        pm_dir = self.paths.sd2_root / "ports" / "customslug" / "savedata"
+        pm_dir.mkdir(parents=True, exist_ok=True)
+        (pm_dir / "slot1.sav").write_bytes(b"CUSTOM_PM_SAVE")
+        sh_path = self.paths.sd2_root / "Roms" / "PORTS" / "My Custom Adventure.sh"
+        sh_path.parent.mkdir(parents=True, exist_ok=True)
+        sh_path.write_text('#!/bin/sh\nGAMEDIR="$controlfolder/ports/customslug"\n', encoding="utf-8")
+
+        games = detect_portmaster_games(self.paths)
+        matched = [g for g in games if g.slug == "customslug"]
+        self.assertEqual(len(matched), 1)
+        self.assertEqual(matched[0].display_name, "My Custom Adventure")
+
+    def test_app_controller_navigation_and_card_png_fallback(self) -> None:
+        from src.main import ChronicleApp
+        from src.ui import sdl_backend
+
+        app = ChronicleApp(dev_mode=True)
+        self.assertGreaterEqual(len(app.timeline), 6)
+        app.handle_action("R1")
+        self.assertEqual(app.active_tab, 1)
+        app.handle_action("R1")
+        self.assertEqual(app.active_tab, 2)
+        app.handle_action("A")
+        self.assertTrue(len(app.modal_options) > 0)
+        app.handle_action("B")
+        self.assertEqual(len(app.modal_options), 0)
+
+        # Verify pure-Python PNG writer in sdl_backend produces valid PNG signature
+        surf = sdl_backend.Surface((64, 48), sdl_backend.SRCALPHA)
+        surf.fill((15, 23, 34))
+        sdl_backend.draw.rect(surf, (56, 189, 248), (4, 4, 56, 40))
+        out_png = self.tmp / "sdl_test.png"
+        sdl_backend.image.save(surf, str(out_png))
+        self.assertTrue(out_png.is_file())
+        self.assertEqual(out_png.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+    def test_merged_portmaster_audit_mixed_root_filtering_and_andromeda_svg(self) -> None:
+        reg = json.loads((REPO_ROOT / "config" / "portmaster_paths.json").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(reg["ports"]), 1520)
+        self.assertIn("save", reg["ports"]["undertale"]["save_paths"])
+        self.assertIn("saves", reg["ports"]["balatro"]["save_paths"])
+        self.assertIn(".", reg["ports"]["hollowknight"]["save_paths"])
+
+        # Mixed '.' root port (like Hollow Knight) should capture save files while skipping binaries/assets
+        hk_dir = self.paths.sd2_root / "ports" / "hollowknight"
+        hk_dir.mkdir(parents=True, exist_ok=True)
+        (hk_dir / "user1.dat").write_bytes(b"HK_SAVE_DATA")
+        (hk_dir / "hollow_knight.x86_64").write_bytes(b"\x7fELF_FAKE_BINARY")
+        (hk_dir / "game.pck").write_bytes(b"PCK_ARCHIVE")
+        (hk_dir / "port.json").write_text('{"attr":{"title":"Hollow Knight"}}', encoding="utf-8")
+
+        games = detect_portmaster_games(self.paths)
+        hk = next((g for g in games if g.slug == "hollowknight"), None)
+        self.assertIsNotNone(hk)
+        names = {p.name for p in hk.save_files}
+        self.assertIn("user1.dat", names)
+        self.assertNotIn("hollow_knight.x86_64", names)
+        self.assertNotIn("game.pck", names)
+        self.assertNotIn("port.json", names)
+
+        # Andromeda SVG glyph + Ronax LICENSE/NOTICE/rclone license checks
+        svg_path = REPO_ROOT / "glyph" / "chronicle.svg"
+        self.assertTrue(svg_path.is_file())
+        svg_txt = svg_path.read_text(encoding="utf-8")
+        self.assertIn("<svg", svg_txt)
+        self.assertIn("viewBox=", svg_txt)
+        self.assertIn("Ronax", (REPO_ROOT / "LICENSE").read_text(encoding="utf-8"))
+        self.assertIn("Ronax", (REPO_ROOT / "NOTICE").read_text(encoding="utf-8"))
+        self.assertTrue((REPO_ROOT / "licenses" / "rclone-MIT.txt").is_file())
+
+    def test_unofficial_portmaster_fallbacks_and_save_file_search(self) -> None:
+        # 1. Unofficial port configured via .sh CONFDIR="$GAMEDIR/custom_conf"
+        p1 = self.paths.sd2_root / "ports" / "unofficial_sh_port" / "custom_conf"
+        p1.mkdir(parents=True, exist_ok=True)
+        (p1 / "progress.bin").write_bytes(b"SH_CONF_SAVE")
+        sh1 = self.paths.sd2_root / "Roms" / "PORTS" / "Unofficial SH Game.sh"
+        sh1.parent.mkdir(parents=True, exist_ok=True)
+        sh1.write_text('#!/bin/sh\nCONFDIR="$GAMEDIR/custom_conf"\nGAMEDIR="$controlfolder/ports/unofficial_sh_port"\n', encoding="utf-8")
+
+        # 2. Unofficial port with gmloader.json save_dir + port.json title
+        p2_root = self.paths.sd2_root / "ports" / "unofficial_gm_port"
+        (p2_root / "gm_custom_saves").mkdir(parents=True, exist_ok=True)
+        (p2_root / "gmloader.json").write_text('{"save_dir": "gm_custom_saves"}', encoding="utf-8")
+        (p2_root / "port.json").write_text('{"attr": {"title": "Unofficial GM Title"}}', encoding="utf-8")
+        (p2_root / "gm_custom_saves" / "save0.ini").write_text("[save]\nlevel=3\n", encoding="utf-8")
+
+        # 3. Unofficial port with non-standard path found only via Tier 4 fallback search
+        p3_root = self.paths.sd2_root / "ports" / "unofficial_deep_port"
+        (p3_root / "data" / "slots").mkdir(parents=True, exist_ok=True)
+        (p3_root / "music").mkdir(parents=True, exist_ok=True)
+        (p3_root / "libs").mkdir(parents=True, exist_ok=True)
+        (p3_root / "data" / "slots" / "slot0.sav").write_bytes(b"DEEP_SAVE")
+        (p3_root / "music" / "bgm.ogg").write_bytes(b"OGG_AUDIO")
+        (p3_root / "libs" / "libfoo.so").write_bytes(b"ELF_SO")
+
+        games = detect_portmaster_games(self.paths)
+        by_slug = {g.slug: g for g in games}
+
+        self.assertIn("unofficial_sh_port", by_slug)
+        self.assertEqual(by_slug["unofficial_sh_port"].display_name, "Unofficial SH Game")
+        self.assertEqual([f.name for f in by_slug["unofficial_sh_port"].save_files], ["progress.bin"])
+
+        self.assertIn("unofficial_gm_port", by_slug)
+        self.assertEqual(by_slug["unofficial_gm_port"].display_name, "Unofficial GM Title")
+        self.assertEqual([f.name for f in by_slug["unofficial_gm_port"].save_files], ["save0.ini"])
+
+        self.assertIn("unofficial_deep_port", by_slug)
+        self.assertEqual([f.name for f in by_slug["unofficial_deep_port"].save_files], ["slot0.sav"])
+
+
+if __name__ == "__main__":
+    unittest.main()
