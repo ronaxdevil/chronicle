@@ -332,12 +332,15 @@ class TestChronicleCore(unittest.TestCase):
         self.assertNotIn("game.pck", names)
         self.assertNotIn("port.json", names)
 
-        # Andromeda SVG glyph + Ronax LICENSE/NOTICE/rclone license checks
-        svg_path = REPO_ROOT / "glyph" / "chronicle.svg"
-        self.assertTrue(svg_path.is_file())
-        svg_txt = svg_path.read_text(encoding="utf-8")
-        self.assertIn("<svg", svg_txt)
-        self.assertIn("viewBox=", svg_txt)
+        # Andromeda SVG glyph + grid icon + Ronax LICENSE/NOTICE/rclone license checks
+        for folder in ("glyph", "grid"):
+            svg_path = REPO_ROOT / folder / "chronicle.svg"
+            png_path = REPO_ROOT / folder / "chronicle.png"
+            self.assertTrue(svg_path.is_file(), f"Missing {folder}/chronicle.svg")
+            self.assertTrue(png_path.is_file(), f"Missing {folder}/chronicle.png")
+            svg_txt = svg_path.read_text(encoding="utf-8")
+            self.assertIn("<svg", svg_txt)
+            self.assertIn("viewBox=", svg_txt)
         self.assertIn("Ronax", (REPO_ROOT / "LICENSE").read_text(encoding="utf-8"))
         self.assertIn("Ronax", (REPO_ROOT / "NOTICE").read_text(encoding="utf-8"))
         self.assertTrue((REPO_ROOT / "licenses" / "rclone-MIT.txt").is_file())

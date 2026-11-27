@@ -78,5 +78,7 @@ def generate_icon(out_path: Path, size: int = 128) -> None:
 
 if __name__ == "__main__":
     glyph_dir = Path(__file__).resolve().parent
-    generate_svg(glyph_dir / "chronicle.svg")
-    generate_icon(glyph_dir / "chronicle.png")
+    grid_dir = glyph_dir.parent / "grid"
+    for target_dir in (glyph_dir, grid_dir):
+        generate_svg(target_dir / "chronicle.svg")
+        generate_icon(target_dir / "chronicle.png")

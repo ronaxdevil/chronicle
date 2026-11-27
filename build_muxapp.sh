@@ -22,9 +22,9 @@ if [ -f "$REPO_ROOT/bin/rclone" ]; then
     chmod +x "$REPO_ROOT/bin/rclone"
 fi
 
-# Regenerate SVG/PNG icons if missing
-if { [ ! -f "$REPO_ROOT/glyph/chronicle.svg" ] || [ ! -f "$REPO_ROOT/glyph/chronicle.png" ]; } && [ -f "$REPO_ROOT/glyph/generate_icon.py" ]; then
-    echo "==> Generating glyph/chronicle.svg and glyph/chronicle.png..."
+# Regenerate SVG/PNG glyph & grid icons if missing
+if { [ ! -f "$REPO_ROOT/glyph/chronicle.svg" ] || [ ! -f "$REPO_ROOT/glyph/chronicle.png" ] || [ ! -f "$REPO_ROOT/grid/chronicle.svg" ] || [ ! -f "$REPO_ROOT/grid/chronicle.png" ]; } && [ -f "$REPO_ROOT/glyph/generate_icon.py" ]; then
+    echo "==> Generating glyph/ and grid/ chronicle.svg + chronicle.png..."
     "$PYTHON_BIN" "$REPO_ROOT/glyph/generate_icon.py"
 fi
 
@@ -55,6 +55,7 @@ INCLUDE_DIRS = [
     "src",
     "config",
     "glyph",
+    "grid",
     "bin",
     "assets",
     "deps",
@@ -93,8 +94,8 @@ def should_include(path: Path) -> bool:
 def add_file(zf: zipfile.ZipFile, src_path: Path, rel_path: str) -> None:
     arcname = f"Chronicle/{rel_path}"
     data = src_path.read_bytes()
-    # Guarantee LF line endings for POSIX shell scripts & INI files on muOS
-    if src_path.suffix in (".sh", ".ini"):
+    # Guarantee LF line endings for POSIX shell scripts, INI, and SVG files on muOS
+    if src_path.suffix in (".sh", ".ini", ".svg"):
         data = data.replace(b"\r\n", b"\n")
     info = zipfile.ZipInfo(arcname)
     st = src_path.stat()
@@ -138,6 +139,7 @@ print(f"    - ARM64 rclone binary: {'YES' if rclone_ok else 'NO (run ./bin/fetch
 print(f"    - Bundled PySDL2 (deps/sdl2): {'YES' if (repo_root / 'deps' / 'sdl2').is_dir() else 'NO (run ./bin/fetch_deps.sh)'}")
 print(f"    - Bundled TTF fonts: {'YES' if (repo_root / 'assets' / 'fonts' / 'sans-regular.ttf').is_file() else 'NO'}")
 print(f"    - App glyph (Andromeda SVG + PNG): SVG={'YES' if (repo_root / 'glyph' / 'chronicle.svg').is_file() else 'NO'}, PNG={'YES' if (repo_root / 'glyph' / 'chronicle.png').is_file() else 'NO'}")
+print(f"    - App grid icon (SVG + PNG): SVG={'YES' if (repo_root / 'grid' / 'chronicle.svg').is_file() else 'NO'}, PNG={'YES' if (repo_root / 'grid' / 'chronicle.png').is_file() else 'NO'}")
 print(f"    - LICENSE / NOTICE / rclone license: {'YES' if ((repo_root / 'LICENSE').is_file() and (repo_root / 'NOTICE').is_file() and (repo_root / 'licenses' / 'rclone-MIT.txt').is_file()) else 'NO'}")
 EOF
 
