@@ -19,95 +19,140 @@ CORE_TO_SYSTEM: Dict[str, str] = {
     # GBA / GB
     "mgba": "GBA",
     "gpsp": "GBA",
-    "vba": "GBA",
+    "vbam": "GBA",
+    "vba_next": "GBA",
+    "vba-m": "GBA",
     "gambatte": "GBC",
-    "sameboy": "GB",
     "tgbdual": "GBC",
+    "sameboy": "GB",
+    "gearboy": "GB",
     # SNES
     "snes9x": "SNES",
     "bsnes": "SNES",
+    "mesen_s": "SNES",
+    "mesen-s": "SNES",
     "mednafen_snes": "SNES",
     # NES
     "fceumm": "NES",
     "nestopia": "NES",
     "mesen": "NES",
+    "quicknes": "NES",
     # PlayStation
+    "pcsx2": "PS2",
     "pcsx": "PS1",
     "swanstation": "PS1",
     "duckstation": "PS1",
     "mednafen_psx": "PS1",
-    "pcsx2": "PS2",
-    "play": "PS2",
+    "beetle_psx": "PS1",
+    "ppsspp": "PSP",
     # Sega
-    "genesis": "MD",
-    "picodrive": "MD",
     "genesis_plus_gx": "MD",
-    "pico_drive": "MD",
+    "picodrive": "MD",
+    "blastem": "MD",
+    "genesis": "MD",
     "mednafen_segacd": "SEGACD",
+    "gearsystem": "GG",
+    "smsplus": "SMS",
+    "yabause": "SATURN",
+    "yabasanshiro": "SATURN",
+    "kronos": "SATURN",
+    "mednafen_saturn": "SATURN",
     "flycast": "DC",
-    # N64
+    "reicast": "DC",
+    # Nintendo 64 / DS / 3DS / GC
+    "mupen64plus": "N64",
     "mupen64": "N64",
     "parallel_n64": "N64",
-    "mupen64plus": "N64",
-    # PSP
-    "ppsspp": "PSP",
-    # NDS
     "melonds": "NDS",
     "desmume": "NDS",
     "drastic": "NDS",
-    # Arcade / MAME
+    "citra": "3DS",
+    "dolphin": "GC",
+    # Arcade / MAME / Neo Geo
     "fbneo": "ARCADE",
-    "mame": "ARCADE",
-    "mame2003": "ARCADE",
-    "mame2010": "ARCADE",
     "fbalpha": "ARCADE",
-    # NEC / SNK / Other
-    "mednafen_pce": "PCE",
+    "mame": "ARCADE",
+    "gngeo": "NEOGEO",
+    "geolith": "NEOGEO",
+    "neocd": "NEOCD",
+    # NEC / SNK / Bandai / Atari / Home Computers
     "mednafen_pcfx": "PCFX",
+    "mednafen_pce": "PCE",
+    "mednafen_supergrafx": "PCE",
     "mednafen_ngp": "NGP",
     "mednafen_wswan": "WS",
     "mednafen_vb": "VB",
     "beetle_vb": "VB",
     "atari800": "A800",
     "stella": "A2600",
+    "a5200": "A5200",
     "prosystem": "A7800",
     "handy": "LYNX",
     "o2em": "ODYSSEY",
     "bluemsx": "MSX",
     "fmsx": "MSX",
-    # GBA ports of ports
+    "vice": "C64",
+    "puae": "AMIGA",
+    "scummvm": "SCUMMVM",
+    "dosbox": "DOS",
+    "fake08": "PICO8",
+    "pico8": "PICO8",
+    "tic80": "TIC80",
+    "easyrpg": "EASYRPG",
+    "bluemsx_coleco": "COLECO",
+    "freeintv": "INTV",
+    # PortMaster
     "portmaster": "PORTMASTER",
-    "ports": "PORTMASTER",
+    "external_ports": "PORTMASTER",
 }
 
 # Human-readable labels for system badges shown in the UI
 SYSTEM_DISPLAY_NAMES: Dict[str, str] = {
-    "GBA": "GBA",
-    "GBC": "GBC",
-    "GB": "GB",
-    "SNES": "SNES",
-    "NES": "NES",
-    "PS1": "PS1",
-    "PS2": "PS2",
-    "MD": "GENESIS",
-    "SEGACD": "SEGA CD",
-    "DC": "DREAMCAST",
-    "N64": "N64",
-    "PSP": "PSP",
-    "NDS": "NDS",
-    "ARCADE": "ARCADE",
-    "PCE": "PC ENGINE",
+    "GBA": "Nintendo GBA",
+    "GBC": "Nintendo GBC",
+    "GB": "Nintendo GB",
+    "SNES": "Super Nintendo",
+    "NES": "Nintendo NES",
+    "N64": "Nintendo 64",
+    "NDS": "Nintendo DS",
+    "3DS": "Nintendo 3DS",
+    "GC": "GameCube",
+    "PS1": "PlayStation",
+    "PS2": "PlayStation 2",
+    "PSP": "Sony PSP",
+    "MD": "Sega Genesis",
+    "SMS": "Master System",
+    "GG": "Game Gear",
+    "SEGACD": "Sega CD",
+    "32X": "Sega 32X",
+    "SATURN": "Sega Saturn",
+    "DC": "Dreamcast",
+    "ARCADE": "Arcade",
+    "NEOGEO": "Neo Geo",
+    "NEOCD": "Neo Geo CD",
+    "PCE": "PC Engine",
     "PCFX": "PC-FX",
-    "NGP": "NEO GEO PKT",
-    "WS": "WONDERSWAN",
-    "VB": "VIRTUAL BOY",
-    "A2600": "ATARI 2600",
-    "A7800": "ATARI 7800",
-    "A800": "ATARI 800",
-    "LYNX": "ATARI LYNX",
+    "NGP": "Neo Geo Pocket",
+    "WS": "WonderSwan",
+    "VB": "Virtual Boy",
+    "A2600": "Atari 2600",
+    "A5200": "Atari 5200",
+    "A7800": "Atari 7800",
+    "A800": "Atari 800",
+    "LYNX": "Atari Lynx",
     "MSX": "MSX",
-    "PORTMASTER": "PORTMASTER",
-    "RETRO": "RETRO",
+    "C64": "Commodore 64",
+    "AMIGA": "Amiga",
+    "SCUMMVM": "ScummVM",
+    "DOS": "DOS",
+    "PICO8": "PICO-8",
+    "TIC80": "TIC-80",
+    "EASYRPG": "EasyRPG",
+    "COLECO": "ColecoVision",
+    "INTV": "Intellivision",
+    "ODYSSEY": "Odyssey 2",
+    "PORTMASTER": "PortMaster",
+    "RETRO": "RetroArch",
 }
 
 
@@ -122,6 +167,7 @@ class SaveItem:
     size_bytes: int
     is_portmaster: bool = False
     extra_files: List[Path] = field(default_factory=list)
+    file_stem: str = ""
 
 
 @dataclass
@@ -135,6 +181,8 @@ class ActivityEntry:
     launch_count: int = 1
     is_portmaster: bool = False
     latest_save: Optional[SaveItem] = None
+    rom_path: Optional[Path] = None
+    rom_stem: str = ""
 
 
 def slugify_game_id(name: str, system: str) -> str:
@@ -144,91 +192,175 @@ def slugify_game_id(name: str, system: str) -> str:
 
 
 def system_display_name(system_code: str) -> str:
-    """Return a clean, human-readable badge label for a system code."""
-    return SYSTEM_DISPLAY_NAMES.get(system_code.upper(), system_code.upper())
+    """Return a clean, complete human-readable label for a system code."""
+    raw = str(system_code or "").strip()
+    if not raw:
+        return "RetroArch"
+    upper = raw.upper()
+    if upper in SYSTEM_DISPLAY_NAMES:
+        return SYSTEM_DISPLAY_NAMES[upper]
+    # Try resolving long/unnormalized folder strings gracefully
+    resolved = infer_system_from_core(raw).upper()
+    if resolved in SYSTEM_DISPLAY_NAMES:
+        return SYSTEM_DISPLAY_NAMES[resolved]
+    return raw
 
 
-# muOS ROM folder name → system code (case-insensitive substring match)
-_FOLDER_ALIASES: Dict[str, str] = {
-    # Nintendo
+# Canonical short tokens (matched against whole words so 'gb' never matches 'gba' and 'nes' never matches 'snes')
+_TOKEN_SYSTEM_MAP: Dict[str, str] = {
     "gba": "GBA",
-    "gameboy advance": "GBA",
-    "gbadvance": "GBA",
-    "gameboyadvance": "GBA",
     "gbc": "GBC",
-    "gameboycolor": "GBC",
-    "gameboy color": "GBC",
     "gb": "GB",
-    "gameboy": "GB",
-    "nds": "NDS",
-    "nintendo ds": "NDS",
-    "nintendods": "NDS",
-    "n64": "N64",
-    "nintendo64": "N64",
-    "nintendo 64": "N64",
     "snes": "SNES",
-    "super nintendo": "SNES",
-    "supernintendo": "SNES",
+    "sfc": "SNES",
     "nes": "NES",
-    "nintendo": "NES",
-    # PlayStation
+    "fc": "NES",
+    "n64": "N64",
+    "nds": "NDS",
+    "ds": "NDS",
+    "3ds": "3DS",
+    "gc": "GC",
     "ps1": "PS1",
-    "ps2": "PS2",
     "psx": "PS1",
-    "playstation": "PS1",
+    "ps2": "PS2",
     "psp": "PSP",
-    # Sega
-    "genesis": "MD",
-    "megadrive": "MD",
-    "mega drive": "MD",
     "md": "MD",
-    "sega": "MD",
+    "sms": "SMS",
+    "gg": "GG",
     "segacd": "SEGACD",
-    "sega cd": "SEGACD",
-    "dreamcast": "DC",
+    "32x": "32X",
+    "saturn": "SATURN",
     "dc": "DC",
-    # Atari
-    "atari2600": "A2600",
-    "atari 2600": "A2600",
-    "atari7800": "A7800",
-    "atari800": "A800",
-    "lynx": "LYNX",
-    # NEC / SNK / Other
     "pce": "PCE",
-    "pcengine": "PCE",
-    "pc engine": "PCE",
+    "pcecd": "PCE",
+    "tg16": "PCE",
+    "pcfx": "PCFX",
     "ngp": "NGP",
-    "neogeopocket": "NGP",
-    "wswan": "WS",
-    "wonderswan": "WS",
-    "arcade": "ARCADE",
-    "mame": "ARCADE",
-    "fbneo": "ARCADE",
-    "msx": "MSX",
+    "ngc": "NGP",
+    "ws": "WS",
+    "wsc": "WS",
     "vb": "VB",
-    "virtuboy": "VB",
-    "virtual boy": "VB",
-    # PortMaster
-    "portmaster": "PORTMASTER",
+    "a2600": "A2600",
+    "a5200": "A5200",
+    "a7800": "A7800",
+    "a800": "A800",
+    "lynx": "LYNX",
+    "msx": "MSX",
+    "c64": "C64",
+    "amiga": "AMIGA",
+    "dos": "DOS",
+    "arcade": "ARCADE",
+    "neogeo": "NEOGEO",
+    "neocd": "NEOCD",
     "ports": "PORTMASTER",
+    "portmaster": "PORTMASTER",
 }
+
+# Longer phrase aliases (matched longest-first against compact/normalized folder names)
+_PHRASE_ALIASES: List[Tuple[str, str]] = sorted(
+    [
+        ("game boy advance", "GBA"),
+        ("gameboy advance", "GBA"),
+        ("nintendo gba", "GBA"),
+        ("nitendo gba", "GBA"),
+        ("game boy color", "GBC"),
+        ("gameboy color", "GBC"),
+        ("nintendo gbc", "GBC"),
+        ("nitendo gbc", "GBC"),
+        ("game boy", "GB"),
+        ("gameboy", "GB"),
+        ("nintendo gb", "GB"),
+        ("super nintendo entertainment system", "SNES"),
+        ("super nintendo", "SNES"),
+        ("super famicom", "SNES"),
+        ("nintendo snes", "SNES"),
+        ("nintendo entertainment system", "NES"),
+        ("famicom disk system", "NES"),
+        ("famicom", "NES"),
+        ("nintendo 64", "N64"),
+        ("nintendo ds", "NDS"),
+        ("nintendo 3ds", "3DS"),
+        ("nintendo gamecube", "GC"),
+        ("gamecube", "GC"),
+        ("playstation portable", "PSP"),
+        ("playstation 2", "PS2"),
+        ("sony playstation", "PS1"),
+        ("playstation", "PS1"),
+        ("sega mega drive", "MD"),
+        ("mega drive", "MD"),
+        ("sega genesis", "MD"),
+        ("genesis", "MD"),
+        ("master system", "SMS"),
+        ("game gear", "GG"),
+        ("sega cd", "SEGACD"),
+        ("mega cd", "SEGACD"),
+        ("sega 32x", "32X"),
+        ("sega saturn", "SATURN"),
+        ("dreamcast", "DC"),
+        ("pc engine", "PCE"),
+        ("turbografx", "PCE"),
+        ("pc fx", "PCFX"),
+        ("neo geo pocket", "NGP"),
+        ("neo geo cd", "NEOCD"),
+        ("neo geo", "NEOGEO"),
+        ("wonderswan", "WS"),
+        ("virtual boy", "VB"),
+        ("atari 2600", "A2600"),
+        ("atari 5200", "A5200"),
+        ("atari 7800", "A7800"),
+        ("atari 800", "A800"),
+        ("atari lynx", "LYNX"),
+        ("commodore 64", "C64"),
+        ("commodore amiga", "AMIGA"),
+        ("scummvm", "SCUMMVM"),
+        ("pico 8", "PICO8"),
+        ("tic 80", "TIC80"),
+        ("easyrpg", "EASYRPG"),
+        ("colecovision", "COLECO"),
+        ("intellivision", "INTV"),
+        ("odyssey", "ODYSSEY"),
+        ("external ports", "PORTMASTER"),
+        ("port master", "PORTMASTER"),
+        ("vba", "GBA"),
+    ],
+    key=lambda kv: len(kv[0].replace(" ", "")),
+    reverse=True,
+)
 
 
 def infer_system_from_core(folder_name: str) -> str:
-    low = folder_name.lower().strip()
-    # 1. Direct CORE_TO_SYSTEM key match (fastest)
-    for key, sys_name in CORE_TO_SYSTEM.items():
+    raw = str(folder_name or "").strip()
+    if not raw:
+        return "RETRO"
+    low = raw.lower()
+    tokens = re.findall(r"[a-z0-9]+", low)
+    spaced = " ".join(tokens)
+    compact = "".join(tokens)
+
+    # 1. Whole-token canonical match (handles "NES", "GBA", "GB", "Nitendo GBA", etc.)
+    for tok in tokens:
+        if tok in _TOKEN_SYSTEM_MAP:
+            return _TOKEN_SYSTEM_MAP[tok]
+
+    # 2. Longest-first muOS system phrase match ("Game Boy Advance", "Sony PlayStation", etc.)
+    for phrase, sys_name in _PHRASE_ALIASES:
+        phrase_compact = phrase.replace(" ", "")
+        if phrase in spaced or phrase_compact in compact:
+            return sys_name
+
+    # 3. RetroArch libretro core substring match (longer keys first)
+    for key in sorted(CORE_TO_SYSTEM.keys(), key=len, reverse=True):
         if key in low:
-            return sys_name
-    # 2. Folder alias table (handles muOS ROM folder names like "Nintendo GBA")
-    compact = re.sub(r"[^a-z0-9]+", "", low)
-    for alias, sys_name in _FOLDER_ALIASES.items():
-        alias_compact = re.sub(r"[^a-z0-9]+", "", alias)
-        if alias_compact and (alias_compact in compact or compact in alias_compact):
-            return sys_name
-    # 3. Last resort: clean up the raw folder name so it's readable, not garbled
-    cleaned = re.sub(r"[^A-Za-z0-9/]+", " ", folder_name).strip().upper()
-    return cleaned[:12] or "RETRO"
+            return CORE_TO_SYSTEM[key]
+
+    # 4. Special handling for generic Nintendo folder
+    if "nintendo" in compact or "nitendo" in compact:
+        return "NES"
+
+    # 5. Last resort: keep complete cleaned name instead of mid-word truncation
+    cleaned = re.sub(r"[_/\\-]+", " ", raw).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return cleaned[:24].upper() or "RETRO"
 
 
 def clean_game_title(filename: str) -> str:
@@ -266,6 +398,7 @@ def scan_retroarch_saves(paths: ChroniclePaths) -> List[SaveItem]:
                 rel_parts = file_path.relative_to(base).parts
                 core_folder = rel_parts[0] if len(rel_parts) > 1 else "RETRO"
                 system = infer_system_from_core(core_folder)
+                raw_stem = re.sub(r"\.state\d*$", "", Path(file_path.name).stem, flags=re.IGNORECASE)
                 title = clean_game_title(file_path.name)
                 items.append(
                     SaveItem(
@@ -277,6 +410,7 @@ def scan_retroarch_saves(paths: ChroniclePaths) -> List[SaveItem]:
                         mtime=st.st_mtime,
                         size_bytes=st.st_size,
                         is_portmaster=False,
+                        file_stem=raw_stem,
                     )
                 )
 
@@ -290,16 +424,19 @@ def _infer_activity_system(rec: dict, raw_path: str) -> str:
     runtime = str(rec.get("last_runtime") or rec.get("runtime") or "").lower()
     core = str(rec.get("last_core") or rec.get("core") or "").strip()
     sys_raw = str(rec.get("system") or "").strip()
-    low_path = raw_path.lower()
+    low_path = raw_path.replace("\\", "/").lower()
 
     if "port" in runtime or "port" in core.lower() or "port" in sys_raw.lower() or "/ports/" in low_path:
         return "PORTMASTER"
     if sys_raw:
-        return infer_system_from_core(sys_raw) if len(sys_raw) > 8 else sys_raw.upper()
+        return infer_system_from_core(sys_raw)
     if core:
         return infer_system_from_core(core)
     if raw_path:
-        parts = [p for p in Path(raw_path).parts if p not in ("/", "\\")]
+        parts = [p for p in Path(raw_path.replace("\\", "/")).parts if p not in ("/", "\\")]
+        for i, p in enumerate(parts):
+            if p.lower() in ("roms", "rom") and i + 1 < len(parts) - 1:
+                return infer_system_from_core(parts[i + 1])
         if len(parts) >= 2:
             parent = parts[-2]
             if parent.lower() not in ("roms", "rom", "mmc", "sdcard", "mnt"):
@@ -349,6 +486,8 @@ def _parse_activity_json(path: Path) -> List[ActivityEntry]:
         last_session = int(rec.get("last_session") or rec.get("duration") or 0)
         launches = int(rec.get("launch_count") or rec.get("launches") or 1)
         clean_name = clean_game_title(name)
+        rom_stem = Path(raw_path).stem if raw_path else clean_name
+        rom_path_obj: Optional[Path] = Path(raw_path) if raw_path else None
         entries.append(
             ActivityEntry(
                 game_id=slugify_game_id(clean_name, system),
@@ -359,6 +498,8 @@ def _parse_activity_json(path: Path) -> List[ActivityEntry]:
                 last_session_seconds=last_session,
                 launch_count=launches,
                 is_portmaster=(system == "PORTMASTER"),
+                rom_path=rom_path_obj,
+                rom_stem=rom_stem,
             )
         )
     return entries
@@ -420,6 +561,10 @@ def scan_activity_logs(paths: ChroniclePaths) -> List[ActivityEntry]:
                         existing.last_session_seconds, entry.last_session_seconds
                     )
                     existing.launch_count = max(existing.launch_count, entry.launch_count)
+                    if existing.rom_path is None and entry.rom_path is not None:
+                        existing.rom_path = entry.rom_path
+                    if not existing.rom_stem and entry.rom_stem:
+                        existing.rom_stem = entry.rom_stem
     return sorted(merged.values(), key=lambda e: e.last_played, reverse=True)
 
 
@@ -443,6 +588,7 @@ def build_unified_timeline(
                 launch_count=1,
                 is_portmaster=save.is_portmaster,
                 latest_save=save,
+                rom_stem=save.file_stem or save.game_name,
             )
             by_id[save.game_id] = entry
         else:
@@ -450,6 +596,8 @@ def build_unified_timeline(
                 entry.last_played = save.mtime
             if entry.latest_save is None or save.mtime > entry.latest_save.mtime:
                 entry.latest_save = save
+            if not entry.rom_stem and save.file_stem:
+                entry.rom_stem = save.file_stem
             if save.is_portmaster:
                 entry.is_portmaster = True
                 entry.system = "PORTMASTER"

@@ -265,7 +265,7 @@ class ChronicleApp:
         options.append(("Export Screen Snap Card (PNG)", _export_card))
         options.append(("Close", lambda: None))
 
-        self._open_modal(entry.game_name, f"{entry.system} | Playtime: {format_duration(entry.total_seconds)}", options)
+        self._open_modal(entry.game_name, f"{system_display_name(entry.system)} | Playtime: {format_duration(entry.total_seconds)}", options)
 
     def _start_transfer(
         self,

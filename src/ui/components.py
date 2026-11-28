@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import List, Optional, Sequence, Tuple
 
+from ..scanner import system_display_name
 from .theme import PALETTE, FontBook, UIMetrics
 
 
@@ -293,7 +294,8 @@ def draw_transfer_progress_modal(
         is_pm = sys_name == "PORTMASTER"
         bcol = PALETTE.orange if is_pm else PALETTE.accent
         bfg = PALETTE.white if is_pm else PALETTE.text_dark
-        bw = draw_badge(pygame, surface, fonts, sys_name, gx, gy, bcol, bfg)
+        badge_lbl = sys_name if sys_name.upper() in ("CLOUD", "JOURNAL") else system_display_name(sys_name)
+        bw = draw_badge(pygame, surface, fonts, badge_lbl, gx, gy, bcol, bfg)
         gx += bw + 8
 
     g_name = str(getattr(progress, "game_name", "") or "Save Data")

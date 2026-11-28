@@ -16,7 +16,14 @@ from src.cloud_sync import CloudSyncManager, TransferProgress, check_conflict, p
 from src.config import detect_paths
 from src.journal import JournalStore
 from src.portmaster import bundle_portmaster_save, detect_portmaster_games, restore_portmaster_bundle, scan_portmaster_saves
-from src.scanner import build_unified_timeline, compute_statistics, scan_activity_logs, scan_retroarch_saves
+from src.scanner import (
+    build_unified_timeline,
+    compute_statistics,
+    infer_system_from_core,
+    scan_activity_logs,
+    scan_retroarch_saves,
+    system_display_name,
+)
 from src.ui.osk import OnScreenKeyboard
 from src.vault import LocalVault
 from src.web_setup import (
@@ -433,6 +440,49 @@ class TestChronicleCore(unittest.TestCase):
         self.assertTrue(any(e.total_items >= 2 for e in batch_events))
         self.assertTrue(batch_events[-1].done)
         self.assertEqual(batch_events[-1].ratio, 1.0)
+
+    def test_system_name_resolution_and_display_labels(self) -> None:
+        cases = {
+            "Nitendo GBA": ("GBA", "Nintendo GBA"),
+            "Nintendo Game Boy Advance": ("GBA", "Nintendo GBA"),
+            "Nintendo GBA": ("GBA", "Nintendo GBA"),
+            "Nintendo Game Boy Color": ("GBC", "Nintendo GBC"),
+            "Game Boy": ("GB", "Nintendo GB"),
+            "GB": ("GB", "Nintendo GB"),
+            "Nintendo Entertainment System": ("NES", "Nintendo NES"),
+            "NES": ("NES", "Nintendo NES"),
+            "Super Nintendo Entertainment System": ("SNES", "Super Nintendo"),
+            "SNES": ("SNES", "Super Nintendo"),
+            "Nintendo 64": ("N64", "Nintendo 64"),
+            "Nintendo DS": ("NDS", "Nintendo DS"),
+            "Sony PlayStation": ("PS1", "PlayStation"),
+            "Sony PlayStation Portable": ("PSP", "Sony PSP"),
+            "Sega Mega Drive - Genesis": ("MD", "Sega Genesis"),
+            "External - Ports": ("PORTMASTER", "PortMaster"),
+        }
+        for folder, (exp_code, exp_label) in cases.items():
+            code = infer_system_from_core(folder)
+            self.assertEqual(code, exp_code, f"folder={folder!r} resolved to {code!r}")
+            self.assertEqual(system_display_name(code), exp_label)
+
+        # Nested muOS track JSON ROM folder + long system folder name should resolve cleanly
+        track_dir = self.paths.sd1_root / "MUOS" / "info" / "track"
+        track_dir.mkdir(parents=True, exist_ok=True)
+        (track_dir / "AABB1122.json").write_text(
+            json.dumps({
+                "path": "/mnt/sdcard/ROMS/Nintendo Game Boy Advance/Hacks/FireRed (USA).gba",
+                "name": "",
+                "total_time": 1200,
+                "last_played": time.time(),
+            }),
+            encoding="utf-8",
+        )
+        entries = scan_activity_logs(self.paths)
+        fr = next((e for e in entries if "FireRed" in e.game_name), None)
+        self.assertIsNotNone(fr)
+        self.assertEqual(fr.system, "GBA")
+        self.assertEqual(fr.rom_stem, "FireRed (USA)")
+        self.assertEqual(system_display_name(fr.system), "Nintendo GBA")
 
 
 if __name__ == "__main__":
