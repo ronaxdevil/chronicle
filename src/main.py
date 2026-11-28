@@ -30,6 +30,7 @@ from src.scanner import (
     format_time_ago,
     scan_activity_logs,
     scan_retroarch_saves,
+    system_display_name,
 )
 from src.ui.components import (
     draw_badge,
@@ -666,7 +667,7 @@ class ChronicleApp:
 
             badge_color = PALETTE.orange if entry.is_portmaster else PALETTE.accent
             badge_fg = PALETTE.white if entry.is_portmaster else PALETTE.text_dark
-            bw = draw_badge(pygame, surface, fonts, entry.system, rect.x + 10, rect.y + 8, badge_color, badge_fg)
+            bw = draw_badge(pygame, surface, fonts, system_display_name(entry.system), rect.x + 10, rect.y + 8, badge_color, badge_fg)
 
             title_x = rect.x + 16 + bw
             title = truncate_text(fonts.body_bold, entry.game_name, rect.right - title_x - 10)
@@ -711,7 +712,7 @@ class ChronicleApp:
         for item in top_sys:
             is_pm = item["system"] == "PORTMASTER"
             col = PALETTE.orange if is_pm else PALETTE.accent
-            lbl = f"{item['system']} ({item['games']})"
+            lbl = f"{system_display_name(item['system'])} ({item['games']})"
             surface.blit(fonts.small.render(lbl, True, PALETTE.text_primary), (x, cy))
             dur = format_duration(item["seconds"])
             dur_s = fonts.small.render(dur, True, PALETTE.text_secondary)
@@ -750,7 +751,7 @@ class ChronicleApp:
             st_color = PALETTE.green if je.status == "Completed" else (PALETTE.orange if je.system == "PORTMASTER" else PALETTE.accent)
             bw = draw_badge(pygame, surface, fonts, je.status.upper(), rect.x + 10, rect.y + 8, st_color, PALETTE.text_dark)
             stars = ("*" * je.rating) if je.rating else "unrated"
-            title = truncate_text(fonts.body_bold, f"{je.game_name}  [{je.system}]", rect.width - bw - 85)
+            title = truncate_text(fonts.body_bold, f"{je.game_name}  [{system_display_name(je.system)}]", rect.width - bw - 85)
             surface.blit(fonts.body_bold.render(title, True, PALETTE.white), (rect.x + 16 + bw, rect.y + 8))
             st_surf = fonts.small.render(stars, True, PALETTE.amber)
             surface.blit(st_surf, (rect.right - st_surf.get_width() - 10, rect.y + 8))
@@ -796,7 +797,7 @@ class ChronicleApp:
 
             bcol = PALETTE.orange if item.is_portmaster else PALETTE.accent
             bfg = PALETTE.white if item.is_portmaster else PALETTE.text_dark
-            bw = draw_badge(pygame, surface, fonts, item.system, rect.x + 10, rect.y + 8, bcol, bfg)
+            bw = draw_badge(pygame, surface, fonts, system_display_name(item.system), rect.x + 10, rect.y + 8, bcol, bfg)
             title = truncate_text(fonts.body_bold, item.game_name, rect.width - bw - 30)
             surface.blit(fonts.body_bold.render(title, True, PALETTE.white), (rect.x + 16 + bw, rect.y + 8))
 

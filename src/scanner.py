@@ -16,34 +16,98 @@ SAVE_EXTENSIONS = {".srm", ".sav", ".eep", ".fla", ".sra", ".mcr", ".mcd", ".dsv
 STATE_PATTERN = re.compile(r"\.state(\d*|auto)$", re.IGNORECASE)
 
 CORE_TO_SYSTEM: Dict[str, str] = {
+    # GBA / GB
     "mgba": "GBA",
     "gpsp": "GBA",
     "vba": "GBA",
     "gambatte": "GBC",
     "sameboy": "GB",
+    "tgbdual": "GBC",
+    # SNES
     "snes9x": "SNES",
     "bsnes": "SNES",
+    "mednafen_snes": "SNES",
+    # NES
     "fceumm": "NES",
     "nestopia": "NES",
+    "mesen": "NES",
+    # PlayStation
     "pcsx": "PS1",
     "swanstation": "PS1",
     "duckstation": "PS1",
+    "mednafen_psx": "PS1",
+    "pcsx2": "PS2",
+    "play": "PS2",
+    # Sega
     "genesis": "MD",
     "picodrive": "MD",
+    "genesis_plus_gx": "MD",
+    "pico_drive": "MD",
+    "mednafen_segacd": "SEGACD",
+    "flycast": "DC",
+    # N64
     "mupen64": "N64",
     "parallel_n64": "N64",
+    "mupen64plus": "N64",
+    # PSP
     "ppsspp": "PSP",
-    "flycast": "DC",
+    # NDS
     "melonds": "NDS",
     "desmume": "NDS",
     "drastic": "NDS",
+    # Arcade / MAME
     "fbneo": "ARCADE",
     "mame": "ARCADE",
+    "mame2003": "ARCADE",
+    "mame2010": "ARCADE",
+    "fbalpha": "ARCADE",
+    # NEC / SNK / Other
     "mednafen_pce": "PCE",
+    "mednafen_pcfx": "PCFX",
     "mednafen_ngp": "NGP",
     "mednafen_wswan": "WS",
+    "mednafen_vb": "VB",
+    "beetle_vb": "VB",
+    "atari800": "A800",
+    "stella": "A2600",
+    "prosystem": "A7800",
+    "handy": "LYNX",
+    "o2em": "ODYSSEY",
+    "bluemsx": "MSX",
+    "fmsx": "MSX",
+    # GBA ports of ports
     "portmaster": "PORTMASTER",
     "ports": "PORTMASTER",
+}
+
+# Human-readable labels for system badges shown in the UI
+SYSTEM_DISPLAY_NAMES: Dict[str, str] = {
+    "GBA": "GBA",
+    "GBC": "GBC",
+    "GB": "GB",
+    "SNES": "SNES",
+    "NES": "NES",
+    "PS1": "PS1",
+    "PS2": "PS2",
+    "MD": "GENESIS",
+    "SEGACD": "SEGA CD",
+    "DC": "DREAMCAST",
+    "N64": "N64",
+    "PSP": "PSP",
+    "NDS": "NDS",
+    "ARCADE": "ARCADE",
+    "PCE": "PC ENGINE",
+    "PCFX": "PC-FX",
+    "NGP": "NEO GEO PKT",
+    "WS": "WONDERSWAN",
+    "VB": "VIRTUAL BOY",
+    "A2600": "ATARI 2600",
+    "A7800": "ATARI 7800",
+    "A800": "ATARI 800",
+    "LYNX": "ATARI LYNX",
+    "MSX": "MSX",
+    "PORTMASTER": "PORTMASTER",
+    "RETRO": "RETRO",
 }
 
 
@@ -79,13 +143,92 @@ def slugify_game_id(name: str, system: str) -> str:
     return f"{sys_clean}__{clean}" if sys_clean else clean
 
 
+def system_display_name(system_code: str) -> str:
+    """Return a clean, human-readable badge label for a system code."""
+    return SYSTEM_DISPLAY_NAMES.get(system_code.upper(), system_code.upper())
+
+
+# muOS ROM folder name → system code (case-insensitive substring match)
+_FOLDER_ALIASES: Dict[str, str] = {
+    # Nintendo
+    "gba": "GBA",
+    "gameboy advance": "GBA",
+    "gbadvance": "GBA",
+    "gameboyadvance": "GBA",
+    "gbc": "GBC",
+    "gameboycolor": "GBC",
+    "gameboy color": "GBC",
+    "gb": "GB",
+    "gameboy": "GB",
+    "nds": "NDS",
+    "nintendo ds": "NDS",
+    "nintendods": "NDS",
+    "n64": "N64",
+    "nintendo64": "N64",
+    "nintendo 64": "N64",
+    "snes": "SNES",
+    "super nintendo": "SNES",
+    "supernintendo": "SNES",
+    "nes": "NES",
+    "nintendo": "NES",
+    # PlayStation
+    "ps1": "PS1",
+    "ps2": "PS2",
+    "psx": "PS1",
+    "playstation": "PS1",
+    "psp": "PSP",
+    # Sega
+    "genesis": "MD",
+    "megadrive": "MD",
+    "mega drive": "MD",
+    "md": "MD",
+    "sega": "MD",
+    "segacd": "SEGACD",
+    "sega cd": "SEGACD",
+    "dreamcast": "DC",
+    "dc": "DC",
+    # Atari
+    "atari2600": "A2600",
+    "atari 2600": "A2600",
+    "atari7800": "A7800",
+    "atari800": "A800",
+    "lynx": "LYNX",
+    # NEC / SNK / Other
+    "pce": "PCE",
+    "pcengine": "PCE",
+    "pc engine": "PCE",
+    "ngp": "NGP",
+    "neogeopocket": "NGP",
+    "wswan": "WS",
+    "wonderswan": "WS",
+    "arcade": "ARCADE",
+    "mame": "ARCADE",
+    "fbneo": "ARCADE",
+    "msx": "MSX",
+    "vb": "VB",
+    "virtuboy": "VB",
+    "virtual boy": "VB",
+    # PortMaster
+    "portmaster": "PORTMASTER",
+    "ports": "PORTMASTER",
+}
+
+
 def infer_system_from_core(folder_name: str) -> str:
-    low = folder_name.lower()
+    low = folder_name.lower().strip()
+    # 1. Direct CORE_TO_SYSTEM key match (fastest)
     for key, sys_name in CORE_TO_SYSTEM.items():
         if key in low:
             return sys_name
-    cleaned = re.sub(r"[^A-Za-z0-9]+", "", folder_name).upper()
-    return cleaned[:10] or "RETRO"
+    # 2. Folder alias table (handles muOS ROM folder names like "Nintendo GBA")
+    compact = re.sub(r"[^a-z0-9]+", "", low)
+    for alias, sys_name in _FOLDER_ALIASES.items():
+        alias_compact = re.sub(r"[^a-z0-9]+", "", alias)
+        if alias_compact and (alias_compact in compact or compact in alias_compact):
+            return sys_name
+    # 3. Last resort: clean up the raw folder name so it's readable, not garbled
+    cleaned = re.sub(r"[^A-Za-z0-9/]+", " ", folder_name).strip().upper()
+    return cleaned[:12] or "RETRO"
 
 
 def clean_game_title(filename: str) -> str:
