@@ -32,6 +32,8 @@ class ChroniclePaths:
     portmaster_registry: Path
     rclone_bin: Optional[Path]
     dev_mode: bool = False
+    # Derived convenience: catalogue roots for box art lookup
+    catalogue_dirs: List[Path] = field(default_factory=list)
 
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
@@ -256,6 +258,7 @@ def detect_paths(app_dir: Optional[Path] = None, dev_mode: bool = False) -> Chro
         portmaster_registry=config_dir / "portmaster_paths.json",
         rclone_bin=_detect_rclone_binary(bin_dir),
         dev_mode=dev_mode,
+        catalogue_dirs=[r / "MUOS" / "info" / "catalogue" for r in roots],
     )
 
 

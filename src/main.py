@@ -16,6 +16,7 @@ APP_ROOT = Path(__file__).resolve().parent.parent
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
+from src.boxart import BoxArtFinder, load_image_surface
 from src.card_export import export_completion_card
 from src.cloud_sync import CloudSyncManager, TransferProgress, check_conflict
 from src.config import ChroniclePaths, detect_paths, load_settings, save_settings
@@ -67,6 +68,7 @@ class ChronicleApp:
         self.journal = JournalStore(self.paths.journal_file, seed_dev_defaults=dev_mode)
         self.vault = LocalVault(self.paths, max_versions=int(self.settings.get("max_local_versions", 3)))
         self.cloud = CloudSyncManager(self.paths, cloud_root=str(self.settings.get("cloud_root", "Chronicle_Backup")))
+        self.boxart = BoxArtFinder(self.paths)
 
         self.width = width
         self.height = height
@@ -656,6 +658,10 @@ class ChronicleApp:
             surface.blit(empty, (x, list_y + 12))
             return
 
+        # Thumbnail dimensions: fit inside row height with 4px top/bottom padding
+        thumb_h = row_h - 8
+        thumb_w = int(thumb_h * 0.75)  # 3:4 portrait box art ratio
+
         for idx in range(self.scroll_offset, min(len(self.timeline), self.scroll_offset + visible)):
             entry = self.timeline[idx]
             ry = list_y + (idx - self.scroll_offset) * (row_h + 6)
@@ -665,18 +671,48 @@ class ChronicleApp:
             if is_sel:
                 pygame.draw.rect(surface, PALETTE.border_active, rect, width=1, border_radius=metrics.radius)
 
+            # Box art thumbnail (left side of card)
+            thumb_x = rect.x + 6
+            thumb_y = rect.y + 4
+            art_path = self.boxart.find(
+                entry.game_id, entry.game_name, entry.system,
+                is_portmaster=entry.is_portmaster,
+                port_dir=entry.latest_save.path if entry.latest_save else None,
+            )
+            art_surf = None
+            if art_path is not None:
+                art_surf = load_image_surface(pygame, art_path, thumb_w, thumb_h)
+            if art_surf is not None:
+                # Centre the scaled thumbnail in its slot
+                aw, ah = art_surf.get_width(), art_surf.get_height()
+                ax = thumb_x + (thumb_w - aw) // 2
+                ay = thumb_y + (thumb_h - ah) // 2
+                surface.blit(art_surf, (ax, ay))
+            else:
+                # Placeholder box when no art found
+                ph_rect = pygame.Rect(thumb_x, thumb_y, thumb_w, thumb_h)
+                pygame.draw.rect(surface, PALETTE.sidebar_bg, ph_rect, border_radius=4)
+                pygame.draw.rect(surface, PALETTE.border, ph_rect, width=1, border_radius=4)
+                ph_lbl = fonts.badge.render("NO ART", True, PALETTE.text_secondary)
+                surface.blit(ph_lbl, (thumb_x + (thumb_w - ph_lbl.get_width()) // 2,
+                                      thumb_y + (thumb_h - ph_lbl.get_height()) // 2))
+
+            # Text area starts after the thumbnail
+            text_x = rect.x + thumb_w + 12
+            avail_w = rect.right - text_x - 10
+
             badge_color = PALETTE.orange if entry.is_portmaster else PALETTE.accent
             badge_fg = PALETTE.white if entry.is_portmaster else PALETTE.text_dark
-            bw = draw_badge(pygame, surface, fonts, system_display_name(entry.system), rect.x + 10, rect.y + 8, badge_color, badge_fg)
+            bw = draw_badge(pygame, surface, fonts, system_display_name(entry.system), text_x, rect.y + 8, badge_color, badge_fg)
 
-            title_x = rect.x + 16 + bw
+            title_x = text_x + bw + 6
             title = truncate_text(fonts.body_bold, entry.game_name, rect.right - title_x - 10)
             surface.blit(fonts.body_bold.render(title, True, PALETTE.white), (title_x, rect.y + 8))
 
             j = self.journal.get(entry.game_id)
             status_tag = f" | {j.status}" if j else ""
             sub = f"Last: {format_time_ago(entry.last_played)}  |  Played: {format_duration(entry.total_seconds)}{status_tag}"
-            surface.blit(fonts.small.render(truncate_text(fonts.small, sub, w - 20), True, PALETTE.text_secondary), (rect.x + 10, rect.y + 32))
+            surface.blit(fonts.small.render(truncate_text(fonts.small, sub, avail_w), True, PALETTE.text_secondary), (text_x, rect.y + 32))
 
     def _draw_statistics(self, pygame, surface, metrics, fonts, x, y, w, h) -> None:
         hdr = fonts.heading.render("OFFLINE STATS DASHBOARD", True, PALETTE.text_secondary)
