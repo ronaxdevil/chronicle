@@ -89,6 +89,9 @@ class ChronicleApp:
         self.qr_server: Optional[WebSetupServer] = None
         self.qr_matrix: List[List[bool]] = []
         self.qr_url: str = ""
+        self._qr_connected_at: Optional[float] = None
+        self._cached_remote: Optional[str] = None
+        self._cached_remote_ts: float = 0.0
 
         self.toast_message = ""
         self.toast_until = 0.0
@@ -122,7 +125,13 @@ class ChronicleApp:
         )
 
     def _active_remote_label(self) -> Tuple[str, bool]:
-        remote = self.cloud.active_remote(str(self.settings.get("remote_name", "")))
+        # Throttle: only call cloud.active_remote() (which may spawn rclone) every 2 s.
+        # Between calls, the render loop reads the cached value at zero cost.
+        now = time.time()
+        if now - self._cached_remote_ts >= 2.0:
+            self._cached_remote = self.cloud.active_remote(str(self.settings.get("remote_name", "")))
+            self._cached_remote_ts = now
+        remote = self._cached_remote
         if not remote:
             return "CLOUD: NOT CONFIGURED", False
         name = remote.rstrip(":").upper()
@@ -145,6 +154,7 @@ class ChronicleApp:
         self.qr_server = WebSetupServer(self.paths, self.cloud, port=port)
         self.qr_url = self.qr_server.start()
         self.qr_matrix = generate_qr_matrix(self.qr_url)
+        self._qr_connected_at = None
         self.set_toast(f"Phone QR Setup running at {self.qr_url}")
 
     def _stop_qr_wizard(self) -> None:
@@ -155,6 +165,20 @@ class ChronicleApp:
                 self.set_toast(f"Cloud remote configured: {self.qr_server.connected_remote}")
             self.qr_server.stop()
             self.qr_server = None
+            self.qr_matrix = []
+            self.qr_url = ""
+            self._qr_connected_at = None
+            # Force the header cache to refresh immediately so the new remote shows up
+            self.cloud.invalidate_remotes_cache()
+            self._cached_remote_ts = 0.0
+
+    def _poll_qr_wizard(self) -> None:
+        """Auto-close the QR HTTP server 1.5 s after a remote has connected."""
+        if self.qr_server is not None and self.qr_server.connected_remote:
+            if self._qr_connected_at is None:
+                self._qr_connected_at = time.time()
+            elif time.time() - self._qr_connected_at >= 1.5:
+                self._stop_qr_wizard()
 
     def _find_save_for_entry(self, entry: ActivityEntry) -> Optional[SaveItem]:
         if entry.latest_save is not None:
@@ -898,6 +922,7 @@ class ChronicleApp:
                                     self.handle_action("DOWN")
 
                 self._poll_transfer_completion()
+                self._poll_qr_wizard()
                 self.render(gfx, screen, metrics, fonts)
                 gfx.display.flip()
                 clock.tick(30)

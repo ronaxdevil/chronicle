@@ -194,6 +194,9 @@ class CloudSyncManager:
         self.cloud_root = cloud_root.strip("/")
         self.last_sync_ts: float = 0.0
         self._queue: Dict[str, PendingSyncItem] = {}
+        self._remotes_cache: List[str] = []
+        self._remotes_mtime_ns: Optional[int] = None
+        self._remotes_size: Optional[int] = None
         self._load_queue()
 
     def _load_queue(self) -> None:
@@ -260,16 +263,43 @@ class CloudSyncManager:
         except OSError as exc:
             return 1, "", str(exc)
 
-    def detect_remotes(self) -> List[str]:
-        """Auto-detect configured remotes via `rclone listremotes` (never hardcode remote name)."""
-        if not self.paths.rclone_conf.is_file():
+    def invalidate_remotes_cache(self) -> None:
+        """Force the next detect_remotes() call to re-query rclone / re-parse the conf."""
+        self._remotes_cache = []
+        self._remotes_mtime_ns = None
+        self._remotes_size = None
+
+    def detect_remotes(self, force: bool = False) -> List[str]:
+        """Auto-detect configured remotes via `rclone listremotes` (cached by rclone.conf stat).
+
+        The result is cached by (mtime_ns, size) so that repeated render-loop calls
+        (up to 30/s) never spawn a subprocess — rclone is only invoked when rclone.conf
+        actually changes on disk.
+        """
+        try:
+            st = self.paths.rclone_conf.stat()
+        except OSError:
+            self.invalidate_remotes_cache()
             return []
+
+        if (
+            not force
+            and self._remotes_mtime_ns == st.st_mtime_ns
+            and self._remotes_size == st.st_size
+        ):
+            return list(self._remotes_cache)
+
+        remotes: List[str] = []
         if self.paths.rclone_bin:
             code, stdout, _ = self._run_rclone(["listremotes"], timeout=10)
             if code == 0:
-                return [line.strip() for line in stdout.splitlines() if line.strip().endswith(":")]
+                remotes = [line.strip() for line in stdout.splitlines() if line.strip().endswith(":")]
+                self._remotes_cache = remotes
+                self._remotes_mtime_ns = st.st_mtime_ns
+                self._remotes_size = st.st_size
+                return list(remotes)
+
         # Fallback INI parser when rclone binary is not installed (e.g. desktop --dev preview)
-        remotes: List[str] = []
         try:
             for line in self.paths.rclone_conf.read_text(encoding="utf-8").splitlines():
                 s = line.strip()
@@ -277,7 +307,10 @@ class CloudSyncManager:
                     remotes.append(f"{s[1:-1]}:")
         except OSError:
             pass
-        return remotes
+        self._remotes_cache = remotes
+        self._remotes_mtime_ns = st.st_mtime_ns
+        self._remotes_size = st.st_size
+        return list(remotes)
 
     def active_remote(self, preferred: str = "") -> Optional[str]:
         remotes = self.detect_remotes()
