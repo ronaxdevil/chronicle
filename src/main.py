@@ -33,6 +33,8 @@ from src.scanner import (
     SaveItem,
     build_unified_timeline,
     compute_statistics,
+    discover_all_roms,
+    find_rom_for_entry,
     format_duration,
     format_time_ago,
     scan_activity_logs,
@@ -263,6 +265,24 @@ class ChronicleApp:
             options.append(("Cloud Push (Backup)", _do_push))
             options.append(("Cloud Pull (Download)", _do_pull))
 
+        rom_path = find_rom_for_entry(self.paths, entry)
+        if rom_path is not None and rom_path.is_file():
+            try:
+                rom_bytes = rom_path.stat().st_size
+            except OSError:
+                rom_bytes = 0
+            if rom_bytes >= 1024 * 1024:
+                sz_lbl = f"{rom_bytes / (1024 * 1024):.1f} MB"
+            else:
+                sz_lbl = f"{max(1, rom_bytes // 1024)} KB"
+            ext_lbl = rom_path.suffix.lstrip(".").upper() or "ROM"
+
+            def _do_backup_rom():
+                remote = self.cloud.active_remote(str(self.settings.get("remote_name", "")))
+                self._start_rom_backup_transfer(rom_path, entry.game_name, entry.system, remote)
+
+            options.append((f"Backup ROM to Cloud ({ext_lbl}, {sz_lbl})", _do_backup_rom))
+
         def _edit_note():
             cur_note = j_entry.note if j_entry else ""
             self.osk = OnScreenKeyboard(initial_text=cur_note, title=f"Note: {entry.game_name[:28]}")
@@ -466,6 +486,72 @@ class ChronicleApp:
 
         self._start_transfer(init_prog, _worker)
 
+    def _start_rom_backup_transfer(
+        self,
+        rom_path: Path,
+        game_name: str,
+        system: str,
+        remote: Optional[str],
+    ) -> None:
+        try:
+            rom_bytes = rom_path.stat().st_size
+        except OSError:
+            rom_bytes = 0
+        init_prog = TransferProgress(
+            direction="upload",
+            game_name=game_name,
+            system=system,
+            stage=f"Preparing ROM upload ({rom_path.name})...",
+            ratio=0.05,
+            bytes_total=rom_bytes,
+        )
+
+        def _worker(prog_cb, cancel_ev):
+            _, msg = self.cloud.push_rom(
+                rom_path,
+                game_name,
+                system,
+                remote=remote,
+                progress_cb=prog_cb,
+                cancel_event=cancel_ev,
+            )
+
+            def _done() -> None:
+                self.set_toast(msg)
+
+            return _done
+
+        self._start_transfer(init_prog, _worker)
+
+    def _start_backup_all_roms_transfer(self, remote: Optional[str]) -> None:
+        roms = discover_all_roms(self.paths)
+        if not roms:
+            self.set_toast("No ROM files found on SD1/SD2")
+            return
+        init_prog = TransferProgress(
+            direction="upload",
+            game_name="All Game ROMs",
+            system="CLOUD",
+            stage=f"Preparing upload for {len(roms)} ROM(s)...",
+            ratio=0.02,
+            total_items=len(roms),
+        )
+
+        def _worker(prog_cb, cancel_ev):
+            _, _, msg = self.cloud.push_all_roms(
+                roms,
+                remote=remote,
+                progress_cb=prog_cb,
+                cancel_event=cancel_ev,
+            )
+
+            def _done() -> None:
+                self.set_toast(msg)
+
+            return _done
+
+        self._start_transfer(init_prog, _worker)
+
     def _open_settings_modal(self) -> None:
         remotes = self.cloud.detect_remotes()
         cur_remote = self.cloud.active_remote(str(self.settings.get("remote_name", ""))) or "None"
@@ -485,9 +571,14 @@ class ChronicleApp:
             save_settings(self.paths.settings_file, self.settings)
             self.set_toast(f"PortMaster Box Art Size: {nxt[0]}x{nxt[1]}")
 
+        def _backup_all_roms():
+            remote = self.cloud.active_remote(str(self.settings.get("remote_name", "")))
+            self._start_backup_all_roms_transfer(remote)
+
         opts: List[Tuple[str, Callable[[], None]]] = [
             ("Setup Cloud (Phone QR Wizard)", self._start_qr_wizard),
             ("Rescan Saves & Activity Logs", lambda: (self.refresh_data(), self.set_toast("Rescanned SD1/SD2 saves"))),
+            ("Backup All Game ROMs to Cloud", _backup_all_roms),
             (f"Sync PortMaster Cover Art ({sz[0]}x{sz[1]})", _sync_pm_art),
             (f"PortMaster Box Art Size: {sz[0]}x{sz[1]} (Cycle)", _cycle_pm_art_size),
         ]

@@ -112,12 +112,26 @@ def _seed_dev_boxart(sd1: Path, sd2: Path) -> None:
     _seed_png(sd2 / "ports" / "celeste" / "screenshot.png", 640, 480, (56, 189, 248), (190, 24, 93))
 
 
+def _seed_dev_roms(sd1: Path, sd2: Path) -> None:
+    """Seed small dummy ROM files in dev sandbox for ROM cloud backup testing."""
+    sample_roms = [
+        (sd1 / "ROMS" / "GBA" / "Pokemon - Emerald Version.gba", b"GBA_MOCK_ROM_EMERALD" * 256),
+        (sd1 / "ROMS" / "SNES" / "Chrono Trigger.sfc", b"SNES_MOCK_ROM_CHRONO" * 256),
+        (sd2 / "ROMS" / "PS1" / "Final Fantasy VII.chd", b"PS1_MOCK_CHD_FF7" * 512),
+    ]
+    for p, data in sample_roms:
+        if not p.exists():
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
+
+
 def _bootstrap_dev_sandbox(sandbox_root: Path) -> None:
     """Create realistic mock muOS SD1/SD2 layout for desktop --dev testing."""
     sd1 = sandbox_root / "sd1"
     sd2 = sandbox_root / "sd2"
     if (sd1 / "MUOS" / "save" / "file").exists() and (sd2 / "ports" / "stardewvalley").exists():
         _seed_dev_boxart(sd1, sd2)
+        _seed_dev_roms(sd1, sd2)
         return
 
     now = time.time()
@@ -226,6 +240,7 @@ def _bootstrap_dev_sandbox(sandbox_root: Path) -> None:
     (sd1 / "MUOS" / "screenshot").mkdir(parents=True, exist_ok=True)
 
     _seed_dev_boxart(sd1, sd2)
+    _seed_dev_roms(sd1, sd2)
 
 
 def detect_paths(app_dir: Optional[Path] = None, dev_mode: bool = False) -> ChroniclePaths:

@@ -423,6 +423,189 @@ class CloudSyncManager:
         joined = "\n".join(lines)
         return proc.returncode or 0, joined, joined
 
+    def push_rom(
+        self,
+        rom_path: Path,
+        game_name: str,
+        system: str,
+        remote: Optional[str] = None,
+        online_override: Optional[bool] = None,
+        progress_cb: Optional[Callable[[TransferProgress], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Tuple[bool, str]:
+        """Upload a game ROM file to cloud storage under ``<cloud_root>/ROMs/<system>/``."""
+        def _emit(
+            ratio: float,
+            stage: str,
+            done_b: int = 0,
+            tot_b: int = 0,
+            detail: str = "",
+            done: bool = False,
+            ok: bool = True,
+            cancelled: bool = False,
+        ) -> None:
+            if progress_cb is not None:
+                progress_cb(
+                    TransferProgress(
+                        direction="upload",
+                        game_name=game_name,
+                        system=system,
+                        stage=stage,
+                        ratio=max(0.0, min(1.0, ratio)),
+                        bytes_done=done_b,
+                        bytes_total=tot_b,
+                        detail=detail,
+                        done=done,
+                        ok=ok,
+                        cancelled=cancelled,
+                    )
+                )
+
+        if not rom_path.is_file():
+            _emit(1.0, "ROM file not found", done=True, ok=False)
+            return False, f"ROM file not found: {rom_path}"
+
+        file_size = rom_path.stat().st_size
+        _emit(0.05, "Checking cloud remote...", 0, file_size)
+        resolved_remote = remote or self.active_remote()
+        if not resolved_remote:
+            _emit(1.0, "No cloud remote configured", done=True, ok=False)
+            return False, "No cloud remote configured"
+
+        if online_override is not None:
+            online = online_override
+        else:
+            online = is_online() or _remote_endpoint_reachable(self.paths.rclone_conf, resolved_remote)
+        if not online and not self.paths.dev_mode:
+            _emit(1.0, "Offline — cannot upload ROM", done=True, ok=False)
+            return False, "Offline — connect to Wi-Fi to back up ROMs"
+
+        if self.paths.dev_mode and not self.paths.rclone_bin:
+            if progress_cb is not None:
+                for step in (0.20, 0.45, 0.70, 0.92):
+                    if cancel_event is not None and cancel_event.is_set():
+                        _emit(step, "ROM upload cancelled", done=True, ok=False, cancelled=True)
+                        return False, "ROM upload cancelled"
+                    done_b = int(file_size * step)
+                    _emit(
+                        step,
+                        "Uploading ROM to cloud (dev)...",
+                        done_b,
+                        file_size,
+                        f"{max(1, done_b // 1024)} KB / {max(1, file_size // 1024)} KB",
+                    )
+                    time.sleep(0.06)
+            elif cancel_event is not None and cancel_event.is_set():
+                return False, "ROM upload cancelled"
+            self.last_sync_ts = time.time()
+            self._save_queue()
+            _emit(1.0, "ROM upload complete", file_size, file_size, done=True, ok=True)
+            return True, f"[DEV] ROM '{game_name}' uploaded to {resolved_remote}{self.cloud_root}/ROMs/{system}/"
+
+        dest = f"{self._remote_subpath(resolved_remote, 'ROMs')}/{system}"
+        _emit(0.12, f"Uploading ROM to {resolved_remote}...", 0, file_size)
+
+        def _on_prog(ratio: float, done_b: int, tot_b: int, detail: str) -> None:
+            _emit(0.12 + ratio * 0.85, f"Uploading ROM to {resolved_remote}...", done_b, tot_b or file_size, detail)
+
+        code, _, stderr = self._run_rclone_with_progress(
+            ["copy", str(rom_path), dest],
+            timeout=900,
+            on_progress=_on_prog if progress_cb is not None else None,
+            cancel_event=cancel_event,
+        )
+        if code == 0:
+            self.last_sync_ts = time.time()
+            self._save_queue()
+            _emit(1.0, "ROM upload complete", file_size, file_size, done=True, ok=True)
+            return True, f"ROM '{game_name}' backed up to {resolved_remote}{self.cloud_root}/ROMs/{system}/"
+        if code == 130:
+            _emit(0.0, "ROM upload cancelled", done=True, ok=False, cancelled=True)
+            return False, "ROM upload cancelled"
+
+        _emit(1.0, "ROM upload failed", done=True, ok=False)
+        return False, stderr.strip() or "ROM upload failed"
+
+    def push_all_roms(
+        self,
+        roms: List[Tuple[Path, str, str]],
+        remote: Optional[str] = None,
+        online_override: Optional[bool] = None,
+        progress_cb: Optional[Callable[[TransferProgress], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Tuple[int, int, str]:
+        """Batch-upload discovered ROM files to ``<cloud_root>/ROMs/<system>/``."""
+        if not roms:
+            return 0, 0, "No ROM files found on SD1/SD2"
+        total = len(roms)
+        ok = 0
+        fail = 0
+        for idx, (rom_path, game_name, system) in enumerate(roms):
+            if cancel_event is not None and cancel_event.is_set():
+                if progress_cb is not None:
+                    progress_cb(
+                        TransferProgress(
+                            "upload",
+                            game_name,
+                            system,
+                            "ROM backup cancelled",
+                            idx / max(1, total),
+                            current_index=idx + 1,
+                            total_items=total,
+                            done=True,
+                            ok=False,
+                            cancelled=True,
+                        )
+                    )
+                return ok, fail, f"Cancelled after {ok} ROM(s)"
+
+            def _item_cb(tp: TransferProgress, i=idx, g=game_name, s=system) -> None:
+                if progress_cb is not None and not tp.done:
+                    progress_cb(
+                        TransferProgress(
+                            direction="upload",
+                            game_name=g,
+                            system=s,
+                            stage=tp.stage,
+                            ratio=(i + tp.ratio) / max(1, total),
+                            bytes_done=tp.bytes_done,
+                            bytes_total=tp.bytes_total,
+                            detail=tp.detail,
+                            current_index=i + 1,
+                            total_items=total,
+                        )
+                    )
+
+            success, _ = self.push_rom(
+                rom_path,
+                game_name,
+                system,
+                remote=remote,
+                online_override=online_override,
+                progress_cb=_item_cb if progress_cb is not None else None,
+                cancel_event=cancel_event,
+            )
+            if success:
+                ok += 1
+            else:
+                fail += 1
+
+        if progress_cb is not None:
+            progress_cb(
+                TransferProgress(
+                    direction="upload",
+                    game_name="All Game ROMs",
+                    system="CLOUD",
+                    stage="ROM backup complete",
+                    ratio=1.0,
+                    current_index=total,
+                    total_items=total,
+                    done=True,
+                    ok=(fail == 0),
+                )
+            )
+        return ok, fail, f"Backed up {ok} ROM(s)" + (f", {fail} failed" if fail else "")
+
     def push_save(
         self,
         item: SaveItem,

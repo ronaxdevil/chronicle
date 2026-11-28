@@ -568,6 +568,60 @@ class TestChronicleCore(unittest.TestCase):
             app.render(sdl_backend, screen_surf, metrics, fonts)
         self.assertGreater(len(app._art_surface_cache), 0)
 
+    def test_game_rom_discovery_and_cloud_backup(self) -> None:
+        import threading
+        from src.main import ChronicleApp
+        from src.scanner import ActivityEntry, discover_all_roms, find_rom_for_entry
+
+        # Custom ROM folder name ("Nitendo GBA") with .zip ROM + save file that must NOT be picked up as ROM
+        custom_gba = self.paths.sd2_root / "ROMS" / "Nitendo GBA"
+        custom_gba.mkdir(parents=True, exist_ok=True)
+        zip_rom = custom_gba / "Metroid Fusion (USA).zip"
+        zip_rom.write_bytes(b"PK_FAKE_GBA_ZIP" * 100)
+        (custom_gba / "Metroid Fusion (USA).srm").write_bytes(b"SAVE_FILE_NOT_ROM")
+
+        roms = discover_all_roms(self.paths)
+        rom_paths = [p for p, _, _ in roms]
+        self.assertIn(zip_rom, rom_paths)
+        self.assertFalse(any(p.suffix == ".srm" for p in rom_paths))
+        matched_zip = next((p, name, sys_code) for p, name, sys_code in roms if p == zip_rom)
+        self.assertEqual(matched_zip[2], "GBA")
+
+        # Entry lookup finds ROM via custom folder match and excludes PortMaster
+        mf_entry = ActivityEntry(game_id="gba__metroid_fusion", game_name="Metroid Fusion", system="GBA", last_played=time.time())
+        self.assertEqual(find_rom_for_entry(self.paths, mf_entry), zip_rom)
+        pm_entry = ActivityEntry(game_id="portmaster__celeste", game_name="Celeste", system="PORTMASTER", last_played=time.time(), is_portmaster=True)
+        self.assertIsNone(find_rom_for_entry(self.paths, pm_entry))
+
+        # Cloud push_rom + batch push_all_roms + cancellation
+        self.paths.rclone_conf.write_text("[chronicle_cloud]\ntype = drive\n", encoding="utf-8")
+        cloud = CloudSyncManager(self.paths)
+        events = []
+        ok_up, msg_up = cloud.push_rom(zip_rom, "Metroid Fusion", "GBA", remote="chronicle_cloud:", progress_cb=events.append)
+        self.assertTrue(ok_up, msg_up)
+        self.assertTrue(events[-1].done and events[-1].ok)
+        self.assertEqual(events[-1].ratio, 1.0)
+
+        cancel_ev = threading.Event()
+        cancel_ev.set()
+        c_events = []
+        ok_cancel, msg_cancel = cloud.push_rom(zip_rom, "Metroid Fusion", "GBA", remote="chronicle_cloud:", progress_cb=c_events.append, cancel_event=cancel_ev)
+        self.assertFalse(ok_cancel)
+        self.assertIn("cancelled", msg_cancel.lower())
+
+        b_events = []
+        ok_b, fail_b, _ = cloud.push_all_roms(roms[:3], remote="chronicle_cloud:", progress_cb=b_events.append)
+        self.assertEqual(ok_b, 3)
+        self.assertEqual(fail_b, 0)
+        self.assertTrue(b_events[-1].done and b_events[-1].ratio == 1.0)
+
+        # UI game action modal exposes "Backup ROM to Cloud" for dev sandbox ROMs
+        app = ChronicleApp(dev_mode=True, backend="sdl2", app_dir=self.tmp)
+        emerald = next(e for e in app.timeline if "Emerald" in e.game_name)
+        app._open_game_actions(emerald)
+        labels = [lbl for lbl, _ in app.modal_options]
+        self.assertTrue(any("Backup ROM to Cloud" in lbl for lbl in labels), labels)
+
 
 if __name__ == "__main__":
     unittest.main()

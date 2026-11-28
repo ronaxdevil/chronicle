@@ -675,3 +675,152 @@ def format_time_ago(timestamp: float, now: Optional[float] = None) -> str:
         return f"{delta // 3600}h ago"
     days = delta // 86400
     return f"{days}d ago"
+
+
+ROM_EXTENSIONS = {
+    ".gba", ".gbc", ".gb", ".sfc", ".smc", ".nes", ".fds", ".unf",
+    ".n64", ".z64", ".v64", ".nds", ".3ds", ".cci", ".cia",
+    ".iso", ".cue", ".bin", ".pbp", ".chd", ".cso", ".rvz", ".gcm", ".m3u",
+    ".md", ".smd", ".gen", ".32x", ".sms", ".gg", ".cdi", ".gdi",
+    ".pce", ".ngp", ".ngc", ".ws", ".wsc", ".vb",
+    ".a26", ".a52", ".a78", ".atr", ".xex", ".lnx",
+    ".d64", ".prg", ".adf", ".msx", ".rom", ".mx1", ".mx2", ".col", ".int",
+    ".zip", ".7z", ".p8",
+}
+
+_ROM_SYS_DIR_HINTS: Dict[str, List[str]] = {
+    "GBA": ["GBA", "Nintendo GBA", "Nintendo Game Boy Advance", "Game Boy Advance", "Nitendo GBA"],
+    "GBC": ["GBC", "Nintendo GBC", "Nintendo Game Boy Color", "Game Boy Color"],
+    "GB": ["GB", "Nintendo GB", "Nintendo Game Boy", "Game Boy"],
+    "SNES": ["SNES", "SFC", "Super Nintendo", "Super Famicom", "Nintendo SNES - SFC"],
+    "NES": ["NES", "FC", "Famicom", "Nintendo Entertainment System", "Nintendo NES - Famicom"],
+    "N64": ["N64", "Nintendo N64", "Nintendo 64"],
+    "NDS": ["NDS", "Nintendo DS", "Nintendo NDS"],
+    "3DS": ["3DS", "Nintendo 3DS"],
+    "GC": ["GC", "GameCube", "Nintendo GameCube"],
+    "PS1": ["PS1", "PSX", "Sony PlayStation", "PlayStation"],
+    "PS2": ["PS2", "Sony PlayStation 2", "PlayStation 2"],
+    "PSP": ["PSP", "Sony PlayStation Portable", "PlayStation Portable"],
+    "MD": ["MD", "GENESIS", "Genesis", "Mega Drive", "Sega Mega Drive - Genesis"],
+    "SMS": ["SMS", "Master System", "Sega Master System"],
+    "GG": ["GG", "Game Gear", "Sega Game Gear"],
+    "SEGACD": ["SEGACD", "Sega CD", "Sega Mega-CD - Sega CD"],
+    "SATURN": ["SATURN", "Sega Saturn", "Saturn"],
+    "DC": ["DC", "Dreamcast", "Sega Dreamcast"],
+    "ARCADE": ["ARCADE", "Arcade", "MAME", "FBNeo", "FBNeo - Arcade Games"],
+    "NEOGEO": ["NEOGEO", "Neo Geo", "SNK Neo Geo"],
+    "PCE": ["PCE", "PC Engine", "NEC PC Engine", "TurboGrafx"],
+    "NGP": ["NGP", "Neo Geo Pocket"],
+    "WS": ["WS", "WonderSwan"],
+}
+
+
+def _slug_compact(name: str) -> str:
+    stripped = re.sub(r"\s*[\(\[].*?[\)\]]", "", name)
+    return re.sub(r"[^a-z0-9]+", "", stripped.lower())
+
+
+def _iter_rom_sys_dirs(paths: ChroniclePaths, target_system: Optional[str] = None) -> List[Path]:
+    roots = [paths.sd1_root] + ([paths.sd2_root] if paths.sd2_root else [])
+    dirs: List[Path] = []
+    seen: set[Path] = set()
+    sys_upper = target_system.upper() if target_system else None
+    hints = _ROM_SYS_DIR_HINTS.get(sys_upper, [sys_upper]) if sys_upper else []
+
+    for root in roots:
+        # 1. Explicit hints under ROMs/Roms/roms first for fast direct hits
+        if sys_upper:
+            for rom_base_name in ("ROMS", "Roms", "roms"):
+                rom_base = root / rom_base_name
+                if not rom_base.is_dir():
+                    continue
+                for hint in hints:
+                    cand = rom_base / hint
+                    if cand.is_dir():
+                        res = cand.resolve()
+                        if res not in seen:
+                            seen.add(res)
+                            dirs.append(cand)
+        # 2. Scan all system folders under ROMS/Roms/roms (catches custom names like "Nitendo GBA")
+        for rom_base_name in ("ROMS", "Roms", "roms"):
+            rom_base = root / rom_base_name
+            if not rom_base.is_dir():
+                continue
+            try:
+                for child in sorted(rom_base.iterdir()):
+                    if not child.is_dir() or child.name.startswith("."):
+                        continue
+                    low = child.name.lower()
+                    if low in ("ports", "portmaster", "external - ports", "apps", "applications"):
+                        continue
+                    if sys_upper and infer_system_from_core(child.name).upper() != sys_upper:
+                        continue
+                    res = child.resolve()
+                    if res not in seen:
+                        seen.add(res)
+                        dirs.append(child)
+            except OSError:
+                continue
+    return dirs
+
+
+def find_rom_for_entry(paths: ChroniclePaths, entry: ActivityEntry) -> Optional[Path]:
+    """Locate the ROM file on SD1/SD2 corresponding to an emulated ActivityEntry."""
+    if entry.is_portmaster or entry.system == "PORTMASTER":
+        return None
+
+    # 1. Exact path from muOS activity tracker (also translate /mnt/mmc or /mnt/sdcard if custom root)
+    if entry.rom_path is not None:
+        if entry.rom_path.is_file() and entry.rom_path.suffix.lower() in ROM_EXTENSIONS:
+            return entry.rom_path
+        raw_posix = str(entry.rom_path).replace("\\", "/")
+        for prefix, root in (("/mnt/mmc/", paths.sd1_root), ("/mnt/sdcard/", paths.sd2_root or paths.sd1_root)):
+            if raw_posix.startswith(prefix):
+                cand = root / raw_posix[len(prefix):]
+                if cand.is_file() and cand.suffix.lower() in ROM_EXTENSIONS:
+                    return cand
+
+    wanted_raw = {s.lower() for s in (entry.rom_stem, entry.game_name) if s}
+    wanted_slug = _slug_compact(entry.game_name)
+    best_partial: Optional[Path] = None
+
+    for sys_dir in _iter_rom_sys_dirs(paths, target_system=entry.system):
+        try:
+            candidates = list(sys_dir.rglob("*"))
+        except OSError:
+            continue
+        for f in candidates:
+            if not f.is_file() or f.suffix.lower() not in ROM_EXTENSIONS:
+                continue
+            if f.stem.lower() in wanted_raw:
+                return f
+            f_slug = _slug_compact(f.stem)
+            if f_slug == wanted_slug and wanted_slug:
+                return f
+            if best_partial is None and len(wanted_slug) >= 5 and f_slug:
+                if f_slug.startswith(wanted_slug) or wanted_slug.startswith(f_slug):
+                    best_partial = f
+    return best_partial
+
+
+def discover_all_roms(paths: ChroniclePaths) -> List[Tuple[Path, str, str]]:
+    """Discover all emulated ROM files across SD1/SD2 as ``(rom_path, game_name, system)``."""
+    found: List[Tuple[Path, str, str]] = []
+    seen: set[Path] = set()
+    for sys_dir in _iter_rom_sys_dirs(paths, target_system=None):
+        sys_code = infer_system_from_core(sys_dir.name)
+        if sys_code == "PORTMASTER":
+            continue
+        try:
+            files = sorted(sys_dir.rglob("*"))
+        except OSError:
+            continue
+        for f in files:
+            if not f.is_file() or f.suffix.lower() not in ROM_EXTENSIONS:
+                continue
+            res = f.resolve()
+            if res in seen:
+                continue
+            seen.add(res)
+            found.append((f, clean_game_title(f.name), sys_code))
+    return found
