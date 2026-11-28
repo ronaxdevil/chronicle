@@ -484,6 +484,90 @@ class TestChronicleCore(unittest.TestCase):
         self.assertEqual(fr.rom_stem, "FireRed (USA)")
         self.assertEqual(system_display_name(fr.system), "Nintendo GBA")
 
+    def test_boxart_retroarch_portmaster_conversion_and_sdl_decode(self) -> None:
+        import struct
+        from src.boxart import (
+            BoxArtFinder,
+            export_single_portmaster_artwork,
+            sync_portmaster_catalogue_artwork,
+        )
+        from src.ui import sdl_backend
+
+        finder = BoxArtFinder(self.paths)
+
+        # 1. RetroArch box art in MUOS/info/catalogue/<System>/box/
+        gba_art = finder.find("gba__pokemon_emerald_version", "Pokemon - Emerald Version", "GBA")
+        self.assertIsNotNone(gba_art)
+        self.assertTrue(gba_art.is_file())
+
+        # Region stem fallback + custom named catalogue dir ("Nitendo GBA")
+        custom_art = self.paths.sd2_root / "MUOS" / "info" / "catalogue" / "Nitendo GBA" / "box" / "FireRed (USA).png"
+        custom_art.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(gba_art, custom_art)
+        finder.invalidate()
+        self.assertEqual(
+            finder.find("gba__firered", "FireRed", "GBA", rom_stem="FireRed (USA)"),
+            custom_art,
+        )
+
+        # 2. PortMaster priority: cover.png preferred over screenshot.png; fallback screenshot.png
+        sd_dir = self.paths.sd2_root / "ports" / "stardewvalley"
+        (sd_dir / "screenshot.png").write_bytes(
+            (self.paths.sd2_root / "ports" / "celeste" / "screenshot.png").read_bytes()
+        )
+        pm_cov = finder.find("portmaster__stardew_valley", "Stardew Valley", "PORTMASTER", is_portmaster=True, port_dir=sd_dir)
+        self.assertIsNotNone(pm_cov)
+        self.assertEqual(pm_cov.name, "cover.png")
+
+        cel_dir = self.paths.sd2_root / "ports" / "celeste"
+        pm_ss = finder.find("portmaster__celeste", "Celeste", "PORTMASTER", is_portmaster=True, port_dir=cel_dir)
+        self.assertIsNotNone(pm_ss)
+        self.assertEqual(pm_ss.name, "screenshot.png")
+
+        # 3. Convert PortMaster cover/screenshot to 320x240 in MUOS/info/catalogue/External - Ports/box/
+        converted, skipped = sync_portmaster_catalogue_artwork(self.paths, target_size=(320, 240), overwrite=True)
+        self.assertGreaterEqual(converted, 2)
+        cat_box_stardew = self.paths.sd1_root / "MUOS" / "info" / "catalogue" / "External - Ports" / "box" / "Stardew Valley.png"
+        cat_box_celeste = self.paths.sd1_root / "MUOS" / "info" / "catalogue" / "External - Ports" / "box" / "Celeste.png"
+        cat_prev_celeste = self.paths.sd1_root / "MUOS" / "info" / "catalogue" / "External - Ports" / "preview" / "Celeste.png"
+        self.assertTrue(cat_box_stardew.is_file())
+        self.assertTrue(cat_box_celeste.is_file())
+        self.assertTrue(cat_prev_celeste.is_file())
+
+        # Verify IHDR dimensions of generated catalogue PNG == 320x240
+        ihdr_w, ihdr_h = struct.unpack(">II", cat_box_celeste.read_bytes()[16:24])
+        self.assertEqual((ihdr_w, ihdr_h), (320, 240))
+
+        # Verify non-overwrite skip + custom size override (e.g. 400x300)
+        conv2, skip2 = sync_portmaster_catalogue_artwork(self.paths, target_size=(320, 240), overwrite=False)
+        self.assertEqual(conv2, 0)
+        self.assertGreaterEqual(skip2, 2)
+
+        ok_custom, _ = export_single_portmaster_artwork(
+            self.paths, "Celeste", port_dir=cel_dir, target_size=(400, 300), overwrite=True
+        )
+        self.assertTrue(ok_custom)
+        cw, ch = struct.unpack(">II", cat_box_celeste.read_bytes()[16:24])
+        self.assertEqual((cw, ch), (400, 300))
+
+        # 4. PySDL2 backend pure-Python image.load + transform.scale + ChronicleApp render
+        from src.main import ChronicleApp
+        from src.ui.theme import FontBook, UIMetrics
+
+        loaded = sdl_backend.image.load(cat_box_stardew)
+        self.assertEqual((loaded.get_width(), loaded.get_height()), (320, 240))
+        scaled = sdl_backend.transform.scale(loaded, (48, 36))
+        self.assertEqual((scaled.get_width(), scaled.get_height()), (48, 36))
+
+        app = ChronicleApp(dev_mode=True, backend="sdl2", app_dir=self.tmp)
+        metrics = UIMetrics(640, 480)
+        fonts = FontBook(app.paths.assets_dir, metrics, backend=sdl_backend)
+        screen_surf = sdl_backend.Surface((640, 480), sdl_backend.SRCALPHA)
+        for tab_idx in (0, 2, 3):
+            app.active_tab = tab_idx
+            app.render(sdl_backend, screen_surf, metrics, fonts)
+        self.assertGreater(len(app._art_surface_cache), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import OrderedDict
 import os
 import sys
 import threading
@@ -16,7 +17,12 @@ APP_ROOT = Path(__file__).resolve().parent.parent
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
-from src.boxart import BoxArtFinder, load_image_surface
+from src.boxart import (
+    BoxArtFinder,
+    export_single_portmaster_artwork,
+    load_image_surface,
+    sync_portmaster_catalogue_artwork,
+)
 from src.card_export import export_completion_card
 from src.cloud_sync import CloudSyncManager, TransferProgress, check_conflict
 from src.config import ChroniclePaths, detect_paths, load_settings, save_settings
@@ -60,15 +66,17 @@ class ChronicleApp:
         width: int = 640,
         height: int = 480,
         backend: str = "auto",
+        app_dir: Optional[Path] = None,
     ) -> None:
         self.dev_mode = dev_mode
         self.backend = backend
-        self.paths: ChroniclePaths = detect_paths(APP_ROOT, dev_mode=dev_mode)
+        self.paths: ChroniclePaths = detect_paths(app_dir or APP_ROOT, dev_mode=dev_mode)
         self.settings = load_settings(self.paths.settings_file)
         self.journal = JournalStore(self.paths.journal_file, seed_dev_defaults=dev_mode)
         self.vault = LocalVault(self.paths, max_versions=int(self.settings.get("max_local_versions", 3)))
         self.cloud = CloudSyncManager(self.paths, cloud_root=str(self.settings.get("cloud_root", "Chronicle_Backup")))
         self.boxart = BoxArtFinder(self.paths)
+        self._art_surface_cache: "OrderedDict[Tuple[str, int, int], Optional[object]]" = OrderedDict()
 
         self.width = width
         self.height = height
@@ -114,7 +122,27 @@ class ChronicleApp:
         self.toast_message = message
         self.toast_until = time.time() + duration
 
+    def _portmaster_boxart_size(self) -> Tuple[int, int]:
+        raw = self.settings.get("portmaster_boxart_size", [320, 240])
+        if isinstance(raw, (list, tuple)) and len(raw) == 2:
+            try:
+                return max(64, int(raw[0])), max(64, int(raw[1]))
+            except (TypeError, ValueError):
+                pass
+        return 320, 240
+
     def refresh_data(self) -> None:
+        if self.settings.get("auto_sync_portmaster_art", True):
+            try:
+                sync_portmaster_catalogue_artwork(
+                    self.paths,
+                    target_size=self._portmaster_boxart_size(),
+                    overwrite=False,
+                )
+            except Exception:
+                pass
+        self.boxart.invalidate()
+        self._art_surface_cache.clear()
         ra_saves = scan_retroarch_saves(self.paths)
         pm_saves = scan_portmaster_saves(self.paths)
         self.all_saves = sorted(ra_saves + pm_saves, key=lambda s: s.mtime, reverse=True)
@@ -255,10 +283,39 @@ class ChronicleApp:
             je = self.journal.get(entry.game_id) or self.journal.upsert(
                 entry.game_id, entry.game_name, entry.system, status="Completed"
             )
+            art = self.boxart.find(
+                entry.game_id,
+                entry.game_name,
+                entry.system,
+                is_portmaster=entry.is_portmaster,
+                port_dir=entry.latest_save.path if entry.latest_save else None,
+                rom_stem=entry.rom_stem,
+            )
             out = export_completion_card(
-                je, entry.total_seconds, self.paths.screenshot_dir, assets_dir=self.paths.assets_dir
+                je,
+                entry.total_seconds,
+                self.paths.screenshot_dir,
+                cover_art_path=art,
+                assets_dir=self.paths.assets_dir,
             )
             self.set_toast(f"Snap Card saved: {out.name}")
+
+        if entry.is_portmaster or entry.system == "PORTMASTER":
+            sz = self._portmaster_boxart_size()
+
+            def _export_pm_art():
+                ok, msg = export_single_portmaster_artwork(
+                    self.paths,
+                    entry.game_name,
+                    port_dir=entry.latest_save.path if entry.latest_save else None,
+                    target_size=sz,
+                    overwrite=True,
+                )
+                self.boxart.invalidate(entry.game_id)
+                self._art_surface_cache.clear()
+                self.set_toast(msg)
+
+            options.append((f"Export Cover Art to muOS Catalogue ({sz[0]}x{sz[1]})", _export_pm_art))
 
         options.append(("Edit Journal Note (OSK)", _edit_note))
         options.append((f"Rate Game ({j_entry.rating if j_entry else 0}/5 -> +1)", _cycle_rating))
@@ -412,14 +469,33 @@ class ChronicleApp:
     def _open_settings_modal(self) -> None:
         remotes = self.cloud.detect_remotes()
         cur_remote = self.cloud.active_remote(str(self.settings.get("remote_name", ""))) or "None"
+        sz = self._portmaster_boxart_size()
+
+        def _sync_pm_art():
+            conv, skip = sync_portmaster_catalogue_artwork(self.paths, target_size=sz, overwrite=False)
+            self.boxart.invalidate()
+            self._art_surface_cache.clear()
+            self.set_toast(f"PortMaster Catalogue Art: {conv} created ({sz[0]}x{sz[1]}), {skip} existing")
+
+        def _cycle_pm_art_size():
+            presets = ([320, 240], [240, 180], [400, 300], [640, 480])
+            cur = [sz[0], sz[1]]
+            nxt = presets[(presets.index(cur) + 1) % len(presets)] if cur in presets else presets[0]
+            self.settings["portmaster_boxart_size"] = nxt
+            save_settings(self.paths.settings_file, self.settings)
+            self.set_toast(f"PortMaster Box Art Size: {nxt[0]}x{nxt[1]}")
+
         opts: List[Tuple[str, Callable[[], None]]] = [
             ("Setup Cloud (Phone QR Wizard)", self._start_qr_wizard),
             ("Rescan Saves & Activity Logs", lambda: (self.refresh_data(), self.set_toast("Rescanned SD1/SD2 saves"))),
+            (f"Sync PortMaster Cover Art ({sz[0]}x{sz[1]})", _sync_pm_art),
+            (f"PortMaster Box Art Size: {sz[0]}x{sz[1]} (Cycle)", _cycle_pm_art_size),
         ]
         for r in remotes:
             def _pick(rem=r):
                 self.settings["remote_name"] = rem
                 save_settings(self.paths.settings_file, self.settings)
+                self._cached_remote_ts = 0.0
                 self.set_toast(f"Active remote set to {rem}")
             opts.append((f"Use Remote: {r}", _pick))
         opts.append(("Close", lambda: None))
@@ -641,6 +717,61 @@ class ChronicleApp:
         if tp is not None:
             draw_transfer_progress_modal(pygame, surface, metrics, fonts, tp)
 
+    def _get_cached_art_surface(self, pygame, art_path: Path, target_w: int, target_h: int):
+        key = (str(art_path), target_w, target_h)
+        if key in self._art_surface_cache:
+            self._art_surface_cache.move_to_end(key)
+            return self._art_surface_cache[key]
+        surf = load_image_surface(pygame, art_path, target_w, target_h)
+        self._art_surface_cache[key] = surf
+        while len(self._art_surface_cache) > 96:
+            self._art_surface_cache.popitem(last=False)
+        return surf
+
+    def _draw_row_boxart(
+        self,
+        pygame,
+        surface,
+        fonts: FontBook,
+        rect,
+        game_id: str,
+        game_name: str,
+        system: str,
+        is_portmaster: bool,
+        port_dir: Optional[Path] = None,
+        rom_stem: str = "",
+    ) -> int:
+        """Draw cached box art thumbnail on the left edge of a list row card. Returns content x start."""
+        thumb_h = max(24, rect.height - 8)
+        thumb_w = max(24, int(thumb_h * 0.9))
+        thumb_x = rect.x + 6
+        thumb_y = rect.y + 4
+
+        art_path = self.boxart.find(
+            game_id,
+            game_name,
+            system,
+            is_portmaster=is_portmaster,
+            port_dir=port_dir,
+            rom_stem=rom_stem,
+        )
+        art_surf = self._get_cached_art_surface(pygame, art_path, thumb_w, thumb_h) if art_path is not None else None
+        if art_surf is not None:
+            aw, ah = art_surf.get_width(), art_surf.get_height()
+            surface.blit(art_surf, (thumb_x + (thumb_w - aw) // 2, thumb_y + (thumb_h - ah) // 2))
+        else:
+            ph_rect = pygame.Rect(thumb_x, thumb_y, thumb_w, thumb_h)
+            pygame.draw.rect(surface, PALETTE.sidebar_bg, ph_rect, border_radius=4)
+            pygame.draw.rect(surface, PALETTE.border, ph_rect, width=1, border_radius=4)
+            tag = (system or "IMG")[:4].upper()
+            ph_lbl = fonts.badge.render(tag, True, PALETTE.text_secondary)
+            if ph_lbl.get_width() <= thumb_w - 4:
+                surface.blit(
+                    ph_lbl,
+                    (thumb_x + (thumb_w - ph_lbl.get_width()) // 2, thumb_y + (thumb_h - ph_lbl.get_height()) // 2),
+                )
+        return rect.x + thumb_w + 12
+
     def _draw_timeline(self, pygame, surface, metrics, fonts, x, y, w, h) -> None:
         hdr = fonts.heading.render(f"ACTIVITY TIMELINE ({len(self.timeline)} GAMES)", True, PALETTE.text_secondary)
         surface.blit(hdr, (x, y))
@@ -658,10 +789,6 @@ class ChronicleApp:
             surface.blit(empty, (x, list_y + 12))
             return
 
-        # Thumbnail dimensions: fit inside row height with 4px top/bottom padding
-        thumb_h = row_h - 8
-        thumb_w = int(thumb_h * 0.75)  # 3:4 portrait box art ratio
-
         for idx in range(self.scroll_offset, min(len(self.timeline), self.scroll_offset + visible)):
             entry = self.timeline[idx]
             ry = list_y + (idx - self.scroll_offset) * (row_h + 6)
@@ -671,34 +798,18 @@ class ChronicleApp:
             if is_sel:
                 pygame.draw.rect(surface, PALETTE.border_active, rect, width=1, border_radius=metrics.radius)
 
-            # Box art thumbnail (left side of card)
-            thumb_x = rect.x + 6
-            thumb_y = rect.y + 4
-            art_path = self.boxart.find(
-                entry.game_id, entry.game_name, entry.system,
-                is_portmaster=entry.is_portmaster,
+            text_x = self._draw_row_boxart(
+                pygame,
+                surface,
+                fonts,
+                rect,
+                entry.game_id,
+                entry.game_name,
+                entry.system,
+                entry.is_portmaster,
                 port_dir=entry.latest_save.path if entry.latest_save else None,
+                rom_stem=entry.rom_stem,
             )
-            art_surf = None
-            if art_path is not None:
-                art_surf = load_image_surface(pygame, art_path, thumb_w, thumb_h)
-            if art_surf is not None:
-                # Centre the scaled thumbnail in its slot
-                aw, ah = art_surf.get_width(), art_surf.get_height()
-                ax = thumb_x + (thumb_w - aw) // 2
-                ay = thumb_y + (thumb_h - ah) // 2
-                surface.blit(art_surf, (ax, ay))
-            else:
-                # Placeholder box when no art found
-                ph_rect = pygame.Rect(thumb_x, thumb_y, thumb_w, thumb_h)
-                pygame.draw.rect(surface, PALETTE.sidebar_bg, ph_rect, border_radius=4)
-                pygame.draw.rect(surface, PALETTE.border, ph_rect, width=1, border_radius=4)
-                ph_lbl = fonts.badge.render("NO ART", True, PALETTE.text_secondary)
-                surface.blit(ph_lbl, (thumb_x + (thumb_w - ph_lbl.get_width()) // 2,
-                                      thumb_y + (thumb_h - ph_lbl.get_height()) // 2))
-
-            # Text area starts after the thumbnail
-            text_x = rect.x + thumb_w + 12
             avail_w = rect.right - text_x - 10
 
             badge_color = PALETTE.orange if entry.is_portmaster else PALETTE.accent
@@ -775,6 +886,7 @@ class ChronicleApp:
         elif self.selected_idx >= self.scroll_offset + visible:
             self.scroll_offset = self.selected_idx - visible + 1
 
+        timeline_map = {t.game_id: t for t in self.timeline}
         for idx in range(self.scroll_offset, min(len(items), self.scroll_offset + visible)):
             je = items[idx]
             ry = list_y + (idx - self.scroll_offset) * (row_h + 6)
@@ -784,16 +896,31 @@ class ChronicleApp:
             if is_sel:
                 pygame.draw.rect(surface, PALETTE.border_active, rect, width=1, border_radius=metrics.radius)
 
+            t_entry = timeline_map.get(je.game_id)
+            text_x = self._draw_row_boxart(
+                pygame,
+                surface,
+                fonts,
+                rect,
+                je.game_id,
+                je.game_name,
+                je.system,
+                is_portmaster=(je.system == "PORTMASTER"),
+                port_dir=t_entry.latest_save.path if (t_entry and t_entry.latest_save) else None,
+                rom_stem=t_entry.rom_stem if t_entry else "",
+            )
+            avail_w = rect.right - text_x - 10
+
             st_color = PALETTE.green if je.status == "Completed" else (PALETTE.orange if je.system == "PORTMASTER" else PALETTE.accent)
-            bw = draw_badge(pygame, surface, fonts, je.status.upper(), rect.x + 10, rect.y + 8, st_color, PALETTE.text_dark)
+            bw = draw_badge(pygame, surface, fonts, je.status.upper(), text_x, rect.y + 8, st_color, PALETTE.text_dark)
             stars = ("*" * je.rating) if je.rating else "unrated"
-            title = truncate_text(fonts.body_bold, f"{je.game_name}  [{system_display_name(je.system)}]", rect.width - bw - 85)
-            surface.blit(fonts.body_bold.render(title, True, PALETTE.white), (rect.x + 16 + bw, rect.y + 8))
             st_surf = fonts.small.render(stars, True, PALETTE.amber)
+            title = truncate_text(fonts.body_bold, f"{je.game_name}  [{system_display_name(je.system)}]", rect.right - text_x - bw - st_surf.get_width() - 22)
+            surface.blit(fonts.body_bold.render(title, True, PALETTE.white), (text_x + bw + 6, rect.y + 8))
             surface.blit(st_surf, (rect.right - st_surf.get_width() - 10, rect.y + 8))
 
             note_line = je.note or (f"Completed {je.completion_date}" if je.completion_date else "Press A to add note or export card")
-            surface.blit(fonts.small.render(truncate_text(fonts.small, note_line, w - 20), True, PALETTE.text_secondary), (rect.x + 10, rect.y + 32))
+            surface.blit(fonts.small.render(truncate_text(fonts.small, note_line, avail_w), True, PALETTE.text_secondary), (text_x, rect.y + 32))
 
     def _draw_cloud_sync(self, pygame, surface, metrics, fonts, x, y, w, h) -> None:
         hdr = fonts.heading.render("CLOUD VAULT & PHONE QR SETUP", True, PALETTE.text_secondary)
@@ -831,16 +958,30 @@ class ChronicleApp:
             if is_sel:
                 pygame.draw.rect(surface, PALETTE.border_active, rect, width=1, border_radius=metrics.radius)
 
+            text_x = self._draw_row_boxart(
+                pygame,
+                surface,
+                fonts,
+                rect,
+                item.game_id,
+                item.game_name,
+                item.system,
+                is_portmaster=item.is_portmaster,
+                port_dir=item.path if item.is_portmaster else None,
+                rom_stem=item.file_stem,
+            )
+            avail_w = rect.right - text_x - 10
+
             bcol = PALETTE.orange if item.is_portmaster else PALETTE.accent
             bfg = PALETTE.white if item.is_portmaster else PALETTE.text_dark
-            bw = draw_badge(pygame, surface, fonts, system_display_name(item.system), rect.x + 10, rect.y + 8, bcol, bfg)
-            title = truncate_text(fonts.body_bold, item.game_name, rect.width - bw - 30)
-            surface.blit(fonts.body_bold.render(title, True, PALETTE.white), (rect.x + 16 + bw, rect.y + 8))
+            bw = draw_badge(pygame, surface, fonts, system_display_name(item.system), text_x, rect.y + 8, bcol, bfg)
+            title = truncate_text(fonts.body_bold, item.game_name, rect.right - text_x - bw - 16)
+            surface.blit(fonts.body_bold.render(title, True, PALETTE.white), (text_x + bw + 6, rect.y + 8))
 
             state_lbl = "PENDING SYNC" if item.game_id in pending_ids else "READY"
             kb = max(1, item.size_bytes // 1024)
             sub = f"Local: {format_time_ago(item.mtime)} ({kb} KB)  |  [{state_lbl}]  [A] Push/Pull/Vault"
-            surface.blit(fonts.small.render(truncate_text(fonts.small, sub, w - 20), True, PALETTE.text_secondary), (rect.x + 10, rect.y + 32))
+            surface.blit(fonts.small.render(truncate_text(fonts.small, sub, avail_w), True, PALETTE.text_secondary), (text_x, rect.y + 32))
 
     def run(self) -> int:
         os.environ.setdefault("SDL_AUDIODRIVER", "dummy")

@@ -43,6 +43,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "web_setup_port": 8080,
     "auto_scan_on_start": True,
     "theme_variant": "dark",
+    "portmaster_boxart_size": [320, 240],
+    "auto_sync_portmaster_art": True,
 }
 
 
@@ -73,11 +75,49 @@ def _detect_rclone_binary(bin_dir: Path) -> Optional[Path]:
     return None
 
 
+def _seed_dev_boxart(sd1: Path, sd2: Path) -> None:
+    """Seed sample RetroArch catalogue box art & PortMaster cover/screenshot for --dev preview."""
+    import struct
+    import zlib
+
+    def _seed_png(out_p: Path, w: int, h: int, c1: tuple, c2: tuple) -> None:
+        if out_p.exists():
+            return
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        rows = bytearray()
+        for py in range(h):
+            rows.append(0)
+            t = py / max(1, h - 1)
+            r = int(c1[0] * (1 - t) + c2[0] * t)
+            g = int(c1[1] * (1 - t) + c2[1] * t)
+            b = int(c1[2] * (1 - t) + c2[2] * t)
+            rows.extend(bytes((r, g, b, 255)) * w)
+
+        def _chk(tag: bytes, payload: bytes) -> bytes:
+            return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+
+        ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+        idat = zlib.compress(bytes(rows), level=3)
+        out_p.write_bytes(b"\x89PNG\r\n\x1a\n" + _chk(b"IHDR", ihdr) + _chk(b"IDAT", idat) + _chk(b"IEND", b""))
+
+    _seed_png(
+        sd1 / "MUOS" / "info" / "catalogue" / "Nintendo Game Boy Advance" / "box" / "Pokemon - Emerald Version.png",
+        96, 96, (16, 145, 75), (8, 64, 38),
+    )
+    _seed_png(
+        sd1 / "MUOS" / "info" / "catalogue" / "Super Nintendo" / "box" / "Chrono Trigger.png",
+        96, 128, (37, 99, 235), (17, 24, 39),
+    )
+    _seed_png(sd2 / "ports" / "stardewvalley" / "cover.png", 120, 160, (217, 119, 6), (80, 45, 12))
+    _seed_png(sd2 / "ports" / "celeste" / "screenshot.png", 640, 480, (56, 189, 248), (190, 24, 93))
+
+
 def _bootstrap_dev_sandbox(sandbox_root: Path) -> None:
     """Create realistic mock muOS SD1/SD2 layout for desktop --dev testing."""
     sd1 = sandbox_root / "sd1"
     sd2 = sandbox_root / "sd2"
     if (sd1 / "MUOS" / "save" / "file").exists() and (sd2 / "ports" / "stardewvalley").exists():
+        _seed_dev_boxart(sd1, sd2)
         return
 
     now = time.time()
@@ -184,6 +224,8 @@ def _bootstrap_dev_sandbox(sandbox_root: Path) -> None:
     # Ensure backup & screenshot dirs exist
     (sd2 / "MUOS" / "backup" / "Chronicle").mkdir(parents=True, exist_ok=True)
     (sd1 / "MUOS" / "screenshot").mkdir(parents=True, exist_ok=True)
+
+    _seed_dev_boxart(sd1, sd2)
 
 
 def detect_paths(app_dir: Optional[Path] = None, dev_mode: bool = False) -> ChroniclePaths:

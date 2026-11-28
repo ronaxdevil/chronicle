@@ -748,6 +748,224 @@ class _EventNS:
 event = _EventNS()
 
 
+def _paeth_predictor(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+
+def _unfilter_scanlines(raw: bytes, width: int, height: int, bpp: int, stride: int) -> bytearray:
+    out = bytearray(height * stride)
+    prev = bytearray(stride)
+    pos = 0
+    for y in range(height):
+        if pos >= len(raw):
+            break
+        ftype = raw[pos]
+        pos += 1
+        row = bytearray(raw[pos : pos + stride])
+        pos += stride
+        if len(row) < stride:
+            row.extend(b"\x00" * (stride - len(row)))
+        if ftype == 1:
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                above = prev[i]
+                up_left = prev[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + _paeth_predictor(left, above, up_left)) & 0xFF
+        out[y * stride : (y + 1) * stride] = row
+        prev = row
+    return out
+
+
+def _decode_png_rgba(data: bytes) -> Tuple[int, int, bytes]:
+    """Decode standard PNG bytes into (width, height, rgba_bytes) using Python stdlib only."""
+    if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("Not a PNG stream")
+    pos = 8
+    width = height = 0
+    bit_depth = color_type = interlace = 0
+    plte = b""
+    trns = b""
+    idat_parts: List[bytes] = []
+
+    while pos + 8 <= len(data):
+        length = struct.unpack(">I", data[pos : pos + 4])[0]
+        ctype = data[pos + 4 : pos + 8]
+        chunk_start = pos + 8
+        chunk_end = chunk_start + length
+        if chunk_end > len(data):
+            break
+        payload = data[chunk_start:chunk_end]
+        pos = chunk_end + 4
+        if ctype == b"IHDR" and len(payload) >= 13:
+            width, height, bit_depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", payload[:13])
+        elif ctype == b"PLTE":
+            plte = payload
+        elif ctype == b"tRNS":
+            trns = payload
+        elif ctype == b"IDAT":
+            idat_parts.append(payload)
+        elif ctype == b"IEND":
+            break
+
+    if width <= 0 or height <= 0 or not idat_parts:
+        raise ValueError("Invalid PNG image dimensions or IDAT")
+    if interlace != 0:
+        raise ValueError("Interlaced PNG requires SDL2_image or Pillow")
+
+    raw = zlib.decompress(b"".join(idat_parts))
+    channels_map = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+    channels = channels_map.get(color_type)
+    if channels is None:
+        raise ValueError(f"Unsupported PNG color type: {color_type}")
+
+    bits_per_pixel = channels * bit_depth
+    stride = (width * bits_per_pixel + 7) // 8
+    bpp = max(1, (bits_per_pixel + 7) // 8)
+    pixels = _unfilter_scanlines(raw, width, height, bpp, stride)
+
+    rgba = bytearray(width * height * 4)
+
+    def _unpack_samples(row_bytes: memoryview) -> List[int]:
+        if bit_depth == 8:
+            return list(row_bytes)
+        if bit_depth == 16:
+            return [row_bytes[i] for i in range(0, len(row_bytes) - 1, 2)]
+        vals: List[int] = []
+        mask = (1 << bit_depth) - 1
+        per_byte = 8 // bit_depth
+        for b in row_bytes:
+            for s in range(per_byte - 1, -1, -1):
+                vals.append((b >> (s * bit_depth)) & mask)
+        return vals[: width * channels]
+
+    max_sample = (1 << bit_depth) - 1 if bit_depth < 8 else 255
+
+    for y in range(height):
+        row_view = memoryview(pixels)[y * stride : (y + 1) * stride]
+        samples = _unpack_samples(row_view)
+        out_base = y * width * 4
+        if color_type == 6 and bit_depth in (8, 16):
+            if bit_depth == 8:
+                rgba[out_base : out_base + width * 4] = row_view[: width * 4]
+            else:
+                for x in range(width):
+                    rgba[out_base + x * 4 : out_base + x * 4 + 4] = bytes(samples[x * 4 : x * 4 + 4])
+        elif color_type == 2:
+            tr = trns[1] if len(trns) >= 6 else -1
+            tg = trns[3] if len(trns) >= 6 else -1
+            tb = trns[5] if len(trns) >= 6 else -1
+            for x in range(width):
+                r, g, b = samples[x * 3], samples[x * 3 + 1], samples[x * 3 + 2]
+                a = 0 if (tr >= 0 and r == tr and g == tg and b == tb) else 255
+                oi = out_base + x * 4
+                rgba[oi] = r
+                rgba[oi + 1] = g
+                rgba[oi + 2] = b
+                rgba[oi + 3] = a
+        elif color_type == 0:
+            tr_g = trns[1] if len(trns) >= 2 else -1
+            for x in range(width):
+                v = samples[x]
+                g = (v * 255) // max_sample if max_sample != 255 else v
+                a = 0 if (tr_g >= 0 and v == tr_g) else 255
+                oi = out_base + x * 4
+                rgba[oi] = rgba[oi + 1] = rgba[oi + 2] = g
+                rgba[oi + 3] = a
+        elif color_type == 4:
+            for x in range(width):
+                g, a = samples[x * 2], samples[x * 2 + 1]
+                oi = out_base + x * 4
+                rgba[oi] = rgba[oi + 1] = rgba[oi + 2] = g
+                rgba[oi + 3] = a
+        elif color_type == 3:
+            for x in range(width):
+                idx = samples[x]
+                pi = idx * 3
+                r, g, b = (plte[pi], plte[pi + 1], plte[pi + 2]) if pi + 2 < len(plte) else (0, 0, 0)
+                a = trns[idx] if idx < len(trns) else 255
+                oi = out_base + x * 4
+                rgba[oi] = r
+                rgba[oi + 1] = g
+                rgba[oi + 2] = b
+                rgba[oi + 3] = a
+
+    return width, height, bytes(rgba)
+
+
+def _scale_rgba_bytes(src_rgba: bytes, sw: int, sh: int, tw: int, th: int) -> bytes:
+    """Fast pure-Python RGBA nearest/bilinear-friendly box scale fallback."""
+    if sw <= 0 or sh <= 0 or tw <= 0 or th <= 0:
+        return b""
+    out = bytearray(tw * th * 4)
+    for dy in range(th):
+        sy = min(sh - 1, (dy * sh) // th)
+        src_row = sy * sw * 4
+        dst_row = dy * tw * 4
+        for dx in range(tw):
+            sx = min(sw - 1, (dx * sw) // tw)
+            si = src_row + sx * 4
+            di = dst_row + dx * 4
+            out[di : di + 4] = src_rgba[si : si + 4]
+    return bytes(out)
+
+
+def _surface_from_rgba(w: int, h: int, rgba: bytes, tex_key=None) -> Surface:
+    surf = Surface((w, h), SRCALPHA)
+    surf._rgba = bytearray(rgba)
+    surf._tex_key = tex_key
+    try:
+        s2, _ = _ensure_sdl2()
+        sdl_surf = s2.SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, s2.SDL_PIXELFORMAT_ABGR8888)
+        if sdl_surf:
+            s2.SDL_LockSurface(sdl_surf)
+            try:
+                so = sdl_surf.contents
+                pitch = so.pitch
+                row_bytes = w * 4
+                base_addr = ctypes.cast(so.pixels, ctypes.c_void_p).value
+                if base_addr:
+                    for y in range(h):
+                        ctypes.memmove(base_addr + y * pitch, rgba[y * row_bytes : (y + 1) * row_bytes], row_bytes)
+            finally:
+                s2.SDL_UnlockSurface(sdl_surf)
+            surf._sdl_surface = sdl_surf
+    except Exception:
+        pass
+    return surf
+
+
+def _surface_from_sdl_ptr(sdl_ptr, tex_key=None) -> Optional[Surface]:
+    if not sdl_ptr or sdl2 is None:
+        return None
+    converted = sdl2.SDL_ConvertSurfaceFormat(sdl_ptr, sdl2.SDL_PIXELFORMAT_ABGR8888, 0)
+    sdl2.SDL_FreeSurface(sdl_ptr)
+    if not converted:
+        return None
+    obj = converted.contents
+    out = Surface((int(obj.w), int(obj.h)), SRCALPHA)
+    out._sdl_surface = converted
+    out._tex_key = tex_key
+    return out
+
+
 class _ImageNS:
     @staticmethod
     def save(surface: Surface, path: str) -> None:
@@ -755,8 +973,83 @@ class _ImageNS:
         rgba = surface._ensure_rgba_bytes()
         _write_png_rgba(out, surface.w, surface.h, rgba)
 
+    @staticmethod
+    def load(source, namehint: str = "") -> Surface:
+        tex_key = None
+        if isinstance(source, (str, os.PathLike)):
+            p = Path(source)
+            tex_key = ("img_file", str(p))
+            raw = p.read_bytes()
+        elif hasattr(source, "read"):
+            raw = source.read()
+        elif isinstance(source, (bytes, bytearray)):
+            raw = bytes(source)
+        else:
+            raise ValueError("Unsupported image source")
+
+        # 1. Try native SDL2_image (supports PNG, JPG, WEBP, BMP at C speed on muOS)
+        try:
+            s2, _ = _ensure_sdl2()
+            import sdl2.sdlimage as sdlimg  # type: ignore
+            if sdlimg.IMG_Init(sdlimg.IMG_INIT_PNG | sdlimg.IMG_INIT_JPG | sdlimg.IMG_INIT_WEBP) >= 0:
+                buf = ctypes.create_string_buffer(raw, len(raw))
+                rw = s2.SDL_RWFromConstMem(ctypes.cast(buf, ctypes.c_void_p), len(raw))
+                if rw:
+                    sdl_ptr = sdlimg.IMG_Load_RW(rw, 1)
+                    if sdl_ptr:
+                        wrapped = _surface_from_sdl_ptr(sdl_ptr, tex_key=tex_key)
+                        if wrapped is not None:
+                            return wrapped
+        except Exception:
+            pass
+
+        # 2. Pure-Python PNG decoder fallback (works cleanly without SDL2_image or Pillow)
+        w, h, rgba = _decode_png_rgba(raw)
+        return _surface_from_rgba(w, h, rgba, tex_key=tex_key)
+
 
 image = _ImageNS()
+
+
+class _TransformNS:
+    @staticmethod
+    def scale(surface: Surface, size: Tuple[int, int]) -> Surface:
+        tw = max(1, int(size[0]))
+        th = max(1, int(size[1]))
+        if surface.w == tw and surface.h == th:
+            return surface
+
+        tex_key = (surface._tex_key, tw, th) if surface._tex_key is not None else None
+        if surface._sdl_surface and sdl2 is not None:
+            try:
+                dst = sdl2.SDL_CreateRGBSurfaceWithFormat(0, tw, th, 32, sdl2.SDL_PIXELFORMAT_ABGR8888)
+                if dst:
+                    old_mode = sdl2.SDL_BlendMode(0)
+                    sdl2.SDL_GetSurfaceBlendMode(surface._sdl_surface, ctypes.byref(old_mode))
+                    sdl2.SDL_SetSurfaceBlendMode(surface._sdl_surface, sdl2.SDL_BLENDMODE_NONE)
+                    try:
+                        rc = sdl2.SDL_UpperBlitScaled(surface._sdl_surface, None, dst, None)
+                    finally:
+                        sdl2.SDL_SetSurfaceBlendMode(surface._sdl_surface, old_mode.value)
+                    if rc == 0:
+                        out = Surface((tw, th), SRCALPHA)
+                        out._sdl_surface = dst
+                        out._tex_key = tex_key
+                        return out
+                    sdl2.SDL_FreeSurface(dst)
+            except Exception:
+                pass
+
+        src_rgba = surface._ensure_rgba_bytes()
+        scaled_rgba = _scale_rgba_bytes(src_rgba, surface.w, surface.h, tw, th)
+        return _surface_from_rgba(tw, th, scaled_rgba, tex_key=tex_key)
+
+    @staticmethod
+    def smoothscale(surface: Surface, size: Tuple[int, int]) -> Surface:
+        return _TransformNS.scale(surface, size)
+
+
+transform = _TransformNS()
 
 
 def init() -> None:
